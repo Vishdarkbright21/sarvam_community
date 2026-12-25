@@ -80,12 +80,45 @@ Connect any MCP client:
 
 ---
 
-## Quick Start & Deploy
-From Windows PowerShell, run:
+## Quick Start
+
+### Requirements
+- Python 3.10 or newer. On Windows, install Python with the Python Launcher (`py`) enabled.
+- Internet access on first setup so pip can download the dependencies in `requirements.txt`.
+
+### Windows (PowerShell)
+Open PowerShell in the project folder and run:
 ```powershell
 .\run.ps1
 ```
-The script creates `.venv` when needed, installs the listed dependencies, and starts the app at `http://127.0.0.1:8000`. On macOS/Linux, use `python3 -m venv .venv`, then `.venv/bin/python -m pip install -r requirements.txt` and `.venv/bin/python server.py`. Add `SARVAM_API_KEY` to `.env` to enable Sarvam AI features. For deployment (Render/Railway/Fly), set `SARVAM_API_KEY`; the included `Procfile` binds to `0.0.0.0` and reads the platform's `PORT`.
+The launcher creates `.venv` if it is missing, installs the requirements, and starts the server. Open <http://127.0.0.1:8000/> in your browser. Keep the PowerShell window open while using the app; press `Ctrl+C` there to stop it.
+
+If setup stops with `No pyvenv.cfg file` or another virtual environment error, rebuild the environment once and start again:
+```powershell
+Remove-Item -Recurse -Force .venv
+py -3 -m venv .venv
+.\run.ps1
+```
+Run those commands from the project folder. Removing `.venv` only clears the local Python environment; the launcher reinstalls the packages from `requirements.txt`.
+
+If PowerShell says scripts are disabled, run the launcher for this session with:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
+### macOS and Linux
+From the project folder, create and activate an environment, install dependencies, and start the server:
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python server.py
+```
+Then open <http://127.0.0.1:8000/>. Keep the terminal open while using the app; press `Ctrl+C` to stop it. If `.venv` is already present but broken, remove that folder and repeat the setup commands.
+
+### Optional Sarvam AI setup
+The app's local reading features work without an API key. To enable Sarvam AI features, add `SARVAM_API_KEY=your_key` to a `.env` file in the project folder. Never commit the real key. For deployment (Render/Railway/Fly), configure `SARVAM_API_KEY` in the platform's environment settings; the included `Procfile` binds to `0.0.0.0` and reads the platform's `PORT`.
 
 ## Verify
 ```bash
