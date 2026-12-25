@@ -177,17 +177,24 @@
     populateVoices();
   }
 
-  function populateVoices() {
+  function populateVoices(autoSwitch = false) {
     const select = el("voice-select");
     if (!select) return;
     const langMatch = prefs.language === "hinglish" ? "en-IN" : prefs.language;
+    const matching = voices.filter((v) => v.lang === langMatch);
     const ordered = [...voices].sort((a, b) => (a.lang === langMatch ? -1 : b.lang === langMatch ? 1 : 0));
     select.innerHTML = ordered.map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`).join("");
-    if (ordered.some((v) => v.id === prefs.speaker)) {
+    const currentMatches = matching.some((v) => v.id === prefs.speaker);
+    if ((!autoSwitch || currentMatches) && ordered.some((v) => v.id === prefs.speaker)) {
       select.value = prefs.speaker;
+    } else if (matching[0]) {
+      prefs.speaker = matching[0].id;
+      select.value = matching[0].id;
+      savePrefs();
     } else if (ordered[0]) {
       prefs.speaker = ordered[0].id;
       select.value = ordered[0].id;
+      savePrefs();
     }
   }
 
@@ -1172,7 +1179,7 @@
     el("language-select").onchange = async (e) => {
       prefs.language = e.target.value;
       savePrefs();
-      populateVoices();
+      populateVoices(true);
       await hydrateAiCacheForChapter(activeChapterFull());
       renderReader();
     };
@@ -1182,8 +1189,16 @@
       await hydrateAiCacheForChapter(activeChapterFull());
       renderReader();
     };
-    el("voice-select").onchange = (e) => { prefs.speaker = e.target.value; savePrefs(); };
-    el("pace-select").onchange = (e) => { prefs.pace = e.target.value; savePrefs(); };
+    el("voice-select").onchange = (e) => {
+      prefs.speaker = e.target.value;
+      savePrefs();
+      if (ttsActive && ttsChunks.length) playTtsChunk(ttsChunkIndex);
+    };
+    el("pace-select").onchange = (e) => {
+      prefs.pace = e.target.value;
+      savePrefs();
+      if (ttsActive && ttsChunks.length) playTtsChunk(ttsChunkIndex);
+    };
     document.querySelectorAll("[data-reader-mode]").forEach((btn) => {
       btn.onclick = () => {
         prefs.readerMode = btn.dataset.readerMode;
@@ -1232,6 +1247,30 @@
 
     el("translate-view-btn").onclick = () => runTranslateForView(activeChapterFull());
 
+    function textDigest(str) {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i += 1) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 0).toString(36);
+    }
+
+    async function tryPlayAudio(audio, baseLabel) {
+      try {
+        audio.load();
+        await audio.play();
+        el("audio-label").textContent = baseLabel;
+      } catch (err) {
+        el("audio-label").textContent = `${baseLabel} · Ready — click Play`;
+        if (err?.name === "NotAllowedError") {
+          showToast("Audio is ready — click the Play button in the audio bar.", "");
+        } else {
+          showToast(`Audio playback failed: ${err?.message || "check browser audio"}`, "error");
+        }
+      }
+    }
+
     async function playTtsChunk(index) {
       if (!ttsChunks.length || index < 0 || index >= ttsChunks.length) return;
       ttsChunkIndex = index;
@@ -1242,10 +1281,11 @@
       el("tts-next-btn").disabled = ttsChunkIndex >= ttsChunks.length - 1;
       const chunkText = ttsChunks[ttsChunkIndex];
       const paceVal = Number(prefs.pace || 1.0);
-      const localKey = `tts::${ttsLanguage}::${prefs.speaker}::${paceVal}::${chunkText.slice(0, 64)}::${chunkText.length}`;
+      const localKey = `tts::${ttsLanguage}::${prefs.speaker}::${paceVal}::${chunkText.length}::${textDigest(chunkText)}`;
       el("audio-label").textContent = `Synthesizing chunk ${ttsChunkIndex + 1}/${ttsChunks.length}...`;
       try {
         const audio = el("tts-audio");
+        audio.pause();
         if (activeTtsBlobUrl) {
           URL.revokeObjectURL(activeTtsBlobUrl);
           activeTtsBlobUrl = null;
@@ -1255,8 +1295,7 @@
           if (!ttsActive) return;
           activeTtsBlobUrl = URL.createObjectURL(localHit.blob);
           audio.src = activeTtsBlobUrl;
-          el("audio-label").textContent = `Bulbul TTS (offline) · ${localHit.speaker} · ${localHit.pace}x`;
-          await audio.play().catch(() => {});
+          await tryPlayAudio(audio, `Bulbul TTS (offline) · ${localHit.speaker} · ${localHit.pace}x`);
           return;
         }
         const data = await apiPost("/api/ai/tts", {
@@ -1270,8 +1309,7 @@
         await db.saveAiCache({ key: localKey, kind: "tts", blob, speaker: data.speaker, pace: data.pace, createdAt: new Date().toISOString() });
         activeTtsBlobUrl = URL.createObjectURL(blob);
         audio.src = activeTtsBlobUrl;
-        el("audio-label").textContent = `Bulbul TTS${data.cached ? " (cached)" : ""} · ${data.speaker} · ${data.pace}x`;
-        await audio.play().catch(() => {});
+        await tryPlayAudio(audio, `Bulbul TTS${data.cached ? " (cached)" : ""} · ${data.speaker} · ${data.pace}x`);
       } catch (err) {
         ttsActive = false;
         showToast(err.message, "error");
