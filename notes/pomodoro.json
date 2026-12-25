@@ -1,0 +1,9 @@
+{
+  "settings": {
+    "focusMin": 25,
+    "shortBreakMin": 5,
+    "longBreakMin": 15,
+    "soundEnabled": true
+  },
+  "sessions": []
+}
