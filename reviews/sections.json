@@ -1,0 +1,17 @@
+{
+  "sections": [
+    {
+      "id": "foundations",
+      "title": "Foundations",
+      "chapters": [
+        {
+          "id": "foundations/08-system-design-foundations.md",
+          "title": "08 — System Design (HLD & LLD) Foundations",
+          "sourcePages": "Test Chapter (from interviews)",
+          "detectedLanguage": "English (Latn)",
+          "updatedAt": "2026-12-25T11:58:58.461008+00:00"
+        }
+      ]
+    }
+  ]
+}

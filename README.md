@@ -1,5 +1,89 @@
-# sarvam_community  Recall remember what you need !
-year end big project  hosted by saravam ai .
-Gitbook for learners
-Recall — Remember what you need! Offline-first GitBook for learners where Sarvam AI models are the engine, with Quiz Mode, Pomodoro + Notes logs, and a PR-style MCP #reviews pipeline for safe AI editsfor privacy and making ai safety first.
-models :Document AI, speech and multilingual explanations  
+# Recall — Read, Quiz, Remember
+
+> **Track:** Learn a New Skill · Built with **Sarvam AI**  
+> An **empty, ready-to-fill GitBook-style study OS** combining the full disk-backed architecture of `interviews` (`recall_store.py` + `mcp_server.py` + `reviews/` + `notes/`) with **5 Sarvam AI products** across **11 Indian languages**.
+
+---
+
+## Clean Empty Start
+Recall ships with **zero preloaded chapters, notes, or quizzes**. Add your own material via:
+1. **Upload PDF** in the browser (`pypdf` splits into `chapters/pdf-imports/`).
+2. **+ New Chapter** manual Markdown editor.
+3. **MCP (`mcp_server.py`)** from Antigravity, Cursor, or Claude Desktop — proposal-only writes into `reviews/proposals/` that wait for your approval!
+
+---
+
+## Disk Architecture (100% Shared Between Browser UI & MCP)
+
+```text
+chapters/<section>/<chapter>.md      ← Live approved Markdown chapters
+reviews/sections.json                ← Declarative collapsible section overlay
+reviews/proposals/<id>.json          ← Pending / approved / rejected / reverted PRs (with base_sha256)
+reviews/backups/<id>.md              ← Pre-merge snapshot for one-click Revert Merge
+notes/notes.json → NOTES_LOG.md      ← Tagged (Note/Goal/Mistake) & pinned notes, auto-synced
+notes/pomodoro.json → POMODORO_LOG.md← Focus session history & chime settings, auto-synced
+quizzes/quizzes.json                 ← Offline-playable MCQ quiz bank & attempt scores
+```
+
+Browser `localStorage` caches the latest `/api/book` snapshot so reading, notes, Pomodoro, and saved quizzes keep working offline even when the server is stopped.
+
+---
+
+## Sarvam AI Products Used (6 Products)
+
+| # | Sarvam Product | Model / Method | Where It's Used |
+| --- | --- | --- | --- |
+| 1 | **Chat Completions** | `sarvam-105b` & `sarvam-105b-conversations` | Quizzes, PR edit proposals, explanations, Speak-to-Recall grading, and `sarvam_review.py` |
+| 2 | **Text-to-Speech (TTS)** | `bulbul:v4-flash` | Full-chapter chunked Read Aloud with tutor voices & speed control (`0.8x`–`1.5x`) |
+| 3 | **Text Translation** | `sarvam-translate:v1` & `mayura:v1` | Bilingual viewer (`Original` / `Translation` / `Split`) + Translate PR (`formal`, `colloquial`, `code-mixed` Hinglish) |
+| 4 | **Speech-to-Text (STT)** | `saaras:v3` | Voice Note recording, audio upload & Speak-to-Recall spoken answers |
+| 5 | **Language ID & Transliteration** | `identify_language`, `transliterate` | Auto-detect chapter language/script & convert Roman ↔ native script |
+| 6 | **Document AI** | `doc_ai.parse` | **Smart PDF (Doc AI)** for printed, handwritten, scanned & table-heavy PDFs → structured Markdown PRs |
+
+**Supported Languages (11 Indian languages + English + Hinglish):** `hi-IN`, `bn-IN`, `ta-IN`, `te-IN`, `mr-IN`, `gu-IN`, `kn-IN`, `ml-IN`, `pa-IN`, `od-IN`, `en-IN`, `hinglish`.
+
+---
+
+## MCP Server (`mcp_server.py` — 23 Tools, Pure Stdlib)
+
+Connect any MCP client:
+```json
+{
+  "mcpServers": {
+    "recall": {
+      "command": "python",
+      "args": ["<path-to-repo>/mcp_server.py"]
+    }
+  }
+}
+```
+
+- **Read & Context:** `list_chapters`, `read_chapter`, `search_recall`, `get_study_context`, `list_proposals`, `get_proposal`
+- **Proposal-Only Writes:** `propose_replace_snippet`, `propose_append_section`, `propose_chapter_edit`, `propose_new_chapter`, `propose_new_section`, `update_proposal`, `import_pdf_to_proposals`
+- **Sarvam-Powered Tools (online):** `sarvam_generate_quiz`, `sarvam_translate_pr` (`formal` / `colloquial` / `code-mixed` via `mayura:v1`), `sarvam_explain_chapter`, `sarvam_detect_language`, `sarvam_transliterate`, `sarvam_doc_ai_parse_pdf`, `sarvam_tts`, `sarvam_stt_transcribe`, `sarvam_grade_recall`, `sarvam_code_review`
+- **Resources:** `recall://<chapter_id>`, `notes://recent`, `pomodoro://summary`, `quizzes://all`
+- **Prompts:** `refine_chapter`, `add_recall_qa`, `audit_chapter`
+
+---
+
+## Offline vs. Online
+- **Works Offline:** Reading cached chapters, Markdown editing (synced when online), Light/Sepia/Dark themes, `Ctrl+K` search, TOC, Markdown tables, saved quizzes & retakes, Notes Log, Pomodoro timer & Markdown exports.
+- **Requires Internet:** All Sarvam AI features (Chat, TTS, Translate, STT, Language ID, Transliteration) — both in the browser UI and via Sarvam-powered MCP tools.
+
+---
+
+## Quick Start & Deploy
+```bash
+pip install -r requirements.txt
+# Set SARVAM_API_KEY=... in .env
+python server.py
+```
+Open `http://127.0.0.1:8000`.  
+For a live link (Render/Railway/Fly), set `SARVAM_API_KEY` and run `HOST=0.0.0.0 python server.py` (`Procfile` included).
+
+## Verify
+```bash
+python -m unittest discover -s tests -v
+node --check static/app.js
+node --check static/sw.js
+```

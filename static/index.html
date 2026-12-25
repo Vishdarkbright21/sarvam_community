@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0F766E" />
+  <title>Recall — Read, Quiz, Remember</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div>
+          <div class="brand-name">Recall</div>
+          <div class="brand-sub">read, quiz, remember</div>
+        </div>
+      </div>
+
+      <div class="status-pill" id="connection-status" title="Reading, search, themes, notes, timer and saved quizzes work offline. Sarvam AI requires internet.">
+        <span class="dot"></span>
+        <span id="connection-label">Checking...</span>
+      </div>
+
+      <input id="search-input" class="input search-input" type="search" placeholder="Search chapters & notes (Ctrl+K)" aria-label="Search chapters and notes" />
+
+      <div class="sidebar-actions">
+        <button class="btn btn-primary btn-block" id="upload-pdf-btn" type="button">Upload PDF (Local)</button>
+        <input id="pdf-input" type="file" accept="application/pdf,.pdf" hidden />
+        <div class="inline-controls">
+          <select id="doc-ai-type-select" class="select select-sm" aria-label="Document AI PDF type" title="PDF type for Sarvam Document AI">
+            <option value="printed">Printed</option>
+            <option value="handwritten">Handwritten</option>
+            <option value="mixed">Mixed</option>
+          </select>
+          <button class="btn btn-secondary btn-sm" id="doc-ai-pdf-btn" type="button" style="flex:1" title="Parse scanned/handwritten/table PDFs via Sarvam Document AI into Pull Requests">Smart PDF (Doc AI)</button>
+        </div>
+        <input id="doc-ai-input" type="file" accept="application/pdf,.pdf" hidden />
+        <button class="btn btn-secondary btn-block" id="new-chapter-btn" type="button">+ New Chapter</button>
+      </div>
+
+      <div class="sidebar-section-label">
+        <span>Chapters</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span id="chapter-count" class="muted">0</span>
+          <button class="link-btn" id="sync-store-btn" type="button" title="Refresh from disk & MCP queue">Sync</button>
+        </div>
+      </div>
+      <nav class="chapter-list" id="chapter-list" aria-label="Chapters"></nav>
+
+      <div class="sidebar-section-label">
+        <span>Pull Requests</span>
+        <span id="pr-pending-count" class="badge badge-amber">0</span>
+      </div>
+      <div class="pr-list" id="pr-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="model-tag"><code id="model-name">sarvam-105b</code> · <span id="products-count">6 APIs</span> · <span id="mcp-count">23 MCP</span></div>
+        <button class="link-btn" id="theme-toggle" type="button">Theme: Light</button>
+      </div>
+    </aside>
+
+    <main class="main-pane">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="menu-toggle" type="button" aria-label="Toggle sidebar">☰</button>
+          <div class="breadcrumb">
+            <span class="muted">Book</span>
+            <span class="muted">/</span>
+            <span id="topbar-title" class="topbar-title">Select a chapter</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <select id="language-select" class="select" aria-label="Study language"></select>
+          <button class="btn btn-ghost" id="detect-lang-btn" type="button" title="Detect language (Sarvam Language ID)">Detect</button>
+          <button class="btn btn-ghost" id="tts-btn" type="button" title="Read aloud (Sarvam Bulbul TTS)">Read Aloud</button>
+          <button class="btn btn-ghost" id="edit-toggle-btn" type="button">Edit</button>
+          <button class="btn btn-ghost danger-text" id="delete-chapter-btn" type="button" title="Delete chapter">Delete</button>
+        </div>
+      </header>
+
+      <div id="audio-bar" class="audio-bar" hidden>
+        <div class="audio-controls-row">
+          <span class="audio-label" id="audio-label">Sarvam Bulbul TTS</span>
+          <select id="voice-select" class="select select-sm" aria-label="Tutor voice"></select>
+          <select id="pace-select" class="select select-sm" aria-label="Playback speed">
+            <option value="0.8">0.8x</option>
+            <option value="1.0" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+          </select>
+          <button class="btn btn-ghost btn-sm" id="tts-prev-btn" type="button">Prev</button>
+          <span class="muted tiny" id="tts-chunk-status">0 / 0</span>
+          <button class="btn btn-ghost btn-sm" id="tts-next-btn" type="button">Next</button>
+          <button class="icon-btn" id="audio-close" type="button" aria-label="Close audio player">×</button>
+        </div>
+        <audio id="tts-audio" controls></audio>
+      </div>
+
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+      <div id="pending-pr-banner" class="pr-banner" hidden>
+        <div>
+          <strong>AI Edit Waiting for Approval:</strong>
+          <span id="pending-pr-banner-text"></span>
+        </div>
+        <button class="btn btn-amber" id="review-pending-btn" type="button">Review Diff</button>
+      </div>
+
+      <section class="content-scroll" id="reader-view">
+        <article class="chapter-article">
+          <div class="chapter-meta-row">
+            <div class="chapter-meta" id="chapter-meta"></div>
+            <span class="badge badge-offline" id="detected-lang-badge" hidden></span>
+          </div>
+          <h1 class="chapter-heading" id="chapter-heading"></h1>
+          <div class="bilingual-bar" id="bilingual-bar" hidden>
+            <div class="bilingual-modes" role="group" aria-label="Reading view mode">
+              <button class="mode-btn active" data-reader-mode="original" type="button">Original</button>
+              <button class="mode-btn" data-reader-mode="translated" type="button">Translation</button>
+              <button class="mode-btn" data-reader-mode="split" type="button">Split</button>
+            </div>
+            <div class="bilingual-controls">
+              <select id="translate-style-select" class="select select-sm" aria-label="Translation style">
+                <option value="formal">Formal (Textbook)</option>
+                <option value="colloquial">Spoken (Natural)</option>
+                <option value="code-mixed" selected>Code-Mixed (Hinglish)</option>
+              </select>
+              <button class="btn btn-secondary btn-sm" id="translate-view-btn" type="button">Translate</button>
+            </div>
+          </div>
+          <nav class="chapter-toc" id="chapter-toc" aria-label="On this page" hidden></nav>
+          <div class="prose" id="chapter-body"></div>
+        </article>
+      </section>
+
+      <section class="content-scroll" id="editor-view" hidden>
+        <div class="editor-card">
+          <div class="editor-row">
+            <label for="edit-title-input" class="field-label">Chapter Title</label>
+            <input id="edit-title-input" class="input" type="text" placeholder="Chapter title" />
+          </div>
+          <div class="editor-row">
+            <label for="edit-content-input" class="field-label">Markdown Content</label>
+            <textarea id="edit-content-input" class="textarea editor-textarea" rows="18" placeholder="Write or paste Markdown notes..."></textarea>
+          </div>
+          <div class="editor-actions">
+            <button class="btn btn-primary" id="save-edit-btn" type="button">Save Chapter</button>
+            <button class="btn btn-secondary" id="cancel-edit-btn" type="button">Cancel</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="content-scroll" id="pr-view" hidden>
+        <div class="pr-card">
+          <div class="pr-card-head">
+            <div>
+              <div class="pr-status-row">
+                <span id="pr-status-badge" class="badge">pending</span>
+                <span id="pr-diff-stats" class="diff-stats"></span>
+                <span id="pr-timestamp" class="muted small"></span>
+              </div>
+              <h2 id="pr-summary" class="pr-title"></h2>
+              <p id="pr-rationale" class="muted"></p>
+            </div>
+            <button class="btn btn-ghost" id="close-pr-view-btn" type="button">Back to Chapter</button>
+          </div>
+
+          <div id="pr-stale-warning" class="stale-warning" hidden>
+            This chapter changed after this proposal was created (SHA-256 mismatch). Review carefully before approving.
+          </div>
+
+          <div id="pr-draft-editor" class="editor-row" hidden>
+            <label for="pr-draft-textarea" class="field-label">Edit Proposed Draft Before Merging</label>
+            <textarea id="pr-draft-textarea" class="textarea editor-textarea" rows="12"></textarea>
+            <div class="editor-actions" style="margin-top:8px">
+              <button class="btn btn-secondary btn-sm" id="save-draft-btn" type="button">Update Diff</button>
+              <button class="btn btn-ghost btn-sm" id="cancel-draft-btn" type="button">Cancel</button>
+            </div>
+          </div>
+
+          <div class="diff-table-wrap">
+            <table class="diff-table" id="diff-table"></table>
+          </div>
+
+          <div class="pr-card-actions" id="pr-card-actions">
+            <button class="btn btn-approve" id="approve-pr-btn" type="button">Approve &amp; Merge</button>
+            <button class="btn btn-secondary" id="edit-draft-btn" type="button">Edit Draft</button>
+            <button class="btn btn-reject" id="reject-pr-btn" type="button">Reject Proposal</button>
+          </div>
+
+          <div class="pr-card-actions" id="pr-revert-actions" hidden>
+            <button class="btn btn-secondary" id="revert-pr-btn" type="button">Revert Merge</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="study-panel">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="ai" role="tab" type="button">AI Tools</button>
+        <button class="tab" data-tab="quiz" role="tab" type="button">Quiz</button>
+        <button class="tab" data-tab="notes" role="tab" type="button">Notes</button>
+        <button class="tab" data-tab="timer" role="tab" type="button">Timer</button>
+      </div>
+
+      <div class="tab-pane active" id="tab-ai">
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Propose AI Edit (PR)</h3>
+            <span class="badge badge-online">sarvam-105b</span>
+          </div>
+          <p class="muted small">Every AI edit waits in Pull Requests until you review the diff and approve.</p>
+          <div class="chip-row">
+            <button class="chip" data-preset="Simplify language for quick revision while keeping all facts intact.">Simplify</button>
+            <button class="chip" data-preset="Organize with crisp Markdown headings, bullet points, and a short Key Takeaways section.">Structure</button>
+            <button class="chip" data-preset="Add one clear real-world example to make the core concept easier to remember.">Add example</button>
+          </div>
+          <textarea id="pr-instruction-input" class="textarea" rows="3" placeholder="Tell sarvam-105b how to improve this chapter..."></textarea>
+          <button class="btn btn-primary btn-block" id="propose-edit-btn" type="button">Generate Edit Proposal</button>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Translate Chapter (PR)</h3>
+            <span class="badge badge-online">Translate</span>
+          </div>
+          <p class="muted tiny">Uses <code>sarvam-translate:v1</code> into your selected language as a reviewable diff.</p>
+          <button class="btn btn-secondary btn-block" id="translate-pr-btn" type="button">Translate Chapter as PR</button>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Explain in Your Language</h3>
+            <span class="badge badge-online">sarvam-105b</span>
+          </div>
+          <input id="explain-focus-input" class="input" type="text" placeholder="Optional: ask about one concept..." />
+          <button class="btn btn-secondary btn-block" id="explain-btn" type="button">Explain Chapter</button>
+          <div id="explain-output" class="explain-output" hidden></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Script Transliterate</h3>
+            <span class="badge badge-online">Translit</span>
+          </div>
+          <textarea id="translit-input" class="textarea" rows="2" placeholder="Paste phrase to switch between Roman and native script..."></textarea>
+          <button class="btn btn-secondary btn-block" id="translit-btn" type="button">Transliterate to Selected Language</button>
+          <div id="translit-output" class="explain-output" hidden></div>
+        </div>
+      </div>
+
+      <div class="tab-pane" id="tab-quiz">
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Generate Quiz</h3>
+            <span class="badge badge-online">sarvam-105b</span>
+          </div>
+          <div class="inline-controls">
+            <label class="muted small" for="quiz-count">Questions</label>
+            <select id="quiz-count" class="select">
+              <option value="3">3</option>
+              <option value="5" selected>5</option>
+              <option value="8">8</option>
+            </select>
+          </div>
+          <button class="btn btn-primary btn-block" id="generate-quiz-btn" type="button">Create Quiz from Chapter</button>
+          <p class="muted tiny">Saved quizzes work offline anytime.</p>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Speak-to-Recall</h3>
+            <span class="badge badge-online">STT + 105B</span>
+          </div>
+          <p class="muted tiny">Explain a concept aloud in Hindi, Hinglish, or English — only calls Sarvam when you click.</p>
+          <input id="recall-question-input" class="input" type="text" placeholder="Question (optional — defaults to chapter summary)" />
+          <textarea id="recall-answer-input" class="textarea" rows="3" placeholder="Speak or type your answer here..."></textarea>
+          <div class="voice-row">
+            <button class="btn btn-secondary btn-sm" id="recall-record-btn" type="button">Record Answer</button>
+            <button class="btn btn-primary btn-sm" id="recall-grade-btn" type="button">Grade Recall</button>
+          </div>
+          <div id="recall-grade-output" class="explain-output" hidden></div>
+        </div>
+
+        <div id="active-quiz-container"></div>
+
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Saved Quizzes</h3>
+            <span class="badge badge-offline">Offline</span>
+          </div>
+          <div id="saved-quiz-list" class="saved-list"></div>
+        </div>
+      </div>
+
+      <div class="tab-pane" id="tab-notes">
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Notes Log</h3>
+            <span class="badge badge-offline">Offline</span>
+          </div>
+          <div class="inline-controls">
+            <select id="note-tag-select" class="select" aria-label="Note tag">
+              <option value="Note">Note</option>
+              <option value="Goal">Goal</option>
+              <option value="Mistake">Mistake</option>
+            </select>
+            <button class="btn btn-secondary btn-sm" id="export-notes-btn" type="button">Export .md</button>
+          </div>
+          <textarea id="note-input" class="textarea" rows="3" placeholder="Jot down a takeaway, goal, or mistake..."></textarea>
+          <div class="voice-row">
+            <button class="btn btn-secondary btn-sm" id="record-voice-btn" type="button" title="Requires internet (Sarvam Saaras STT)">Voice Note (STT)</button>
+            <button class="btn btn-ghost btn-sm" id="upload-audio-btn" type="button" title="Transcribe audio file">Upload Audio</button>
+            <input id="audio-input" type="file" accept="audio/*" hidden />
+          </div>
+          <button class="btn btn-primary btn-block" id="add-note-btn" type="button">Save Note</button>
+        </div>
+
+        <div class="filter-row">
+          <button class="filter-btn active" data-filter="chapter" type="button">This chapter</button>
+          <button class="filter-btn" data-filter="all" type="button">All notes</button>
+        </div>
+        <div id="notes-list" class="saved-list"></div>
+      </div>
+
+      <div class="tab-pane" id="tab-timer">
+        <div class="panel-card timer-card">
+          <div class="panel-card-head" style="width:100%">
+            <h3>Pomodoro Timer</h3>
+            <span class="badge badge-offline">Offline</span>
+          </div>
+          <div class="timer-modes">
+            <button class="mode-btn active" data-mode="focus" type="button">Focus 25m</button>
+            <button class="mode-btn" data-mode="short" type="button">Break 5m</button>
+            <button class="mode-btn" data-mode="long" type="button">Long 15m</button>
+          </div>
+          <div class="timer-display" id="timer-display">25:00</div>
+          <div class="timer-actions">
+            <button class="btn btn-primary" id="timer-start-btn" type="button">Start</button>
+            <button class="btn btn-secondary" id="timer-reset-btn" type="button">Reset</button>
+          </div>
+          <div class="inline-controls" style="width:100%;margin-top:8px">
+            <label class="muted small"><input type="checkbox" id="timer-sound-toggle" checked /> Chime</label>
+            <span class="muted small">Sessions: <strong id="timer-sessions">0</strong></span>
+          </div>
+          <button class="btn btn-secondary btn-sm btn-block" id="export-pomodoro-btn" type="button">Export POMODORO_LOG.md</button>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Focus History</h3>
+            <span class="badge badge-offline">Offline</span>
+          </div>
+          <div id="pomodoro-history" class="saved-list"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
