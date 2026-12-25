@@ -73,13 +73,11 @@ Connect any MCP client:
 ---
 
 ## Quick Start & Deploy
-```bash
-pip install -r requirements.txt
-# Set SARVAM_API_KEY=... in .env
-python server.py
+From Windows PowerShell, run:
+```powershell
+.\run.ps1
 ```
-Open `http://127.0.0.1:8000`.  
-For a live link (Render/Railway/Fly), set `SARVAM_API_KEY` and run `HOST=0.0.0.0 python server.py` (`Procfile` included).
+The script creates `.venv` when needed, installs the listed dependencies, and starts the app at `http://127.0.0.1:8000`. On macOS/Linux, use `python3 -m venv .venv`, then `.venv/bin/python -m pip install -r requirements.txt` and `.venv/bin/python server.py`. Add `SARVAM_API_KEY` to `.env` to enable Sarvam AI features. For deployment (Render/Railway/Fly), set `SARVAM_API_KEY`; the included `Procfile` binds to `0.0.0.0` and reads the platform's `PORT`.
 
 ## Verify
 ```bash

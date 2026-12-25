@@ -12,6 +12,19 @@
           "updatedAt": "2026-12-25T11:58:58.461008+00:00"
         }
       ]
+    },
+    {
+      "id": "general",
+      "title": "General",
+      "chapters": [
+        {
+          "id": "general/untitled-chapter.md",
+          "title": "Untitled Chapter",
+          "sourcePages": "Manual Notes",
+          "detectedLanguage": null,
+          "updatedAt": "2026-12-25T12:30:56.388226+00:00"
+        }
+      ]
     }
   ]
 }
