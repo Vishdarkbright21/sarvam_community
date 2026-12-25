@@ -23,9 +23,17 @@ reviews/backups/<id>.md              ← Pre-merge snapshot for one-click Revert
 notes/notes.json → NOTES_LOG.md      ← Tagged (Note/Goal/Mistake) & pinned notes, auto-synced
 notes/pomodoro.json → POMODORO_LOG.md← Focus session history & chime settings, auto-synced
 quizzes/quizzes.json                 ← Offline-playable MCQ quiz bank & attempt scores
+cache/                               ← Gitignored derived caches (search.db, ai_cache.db, tts/*.wav)
 ```
 
-Browser `localStorage` caches the latest `/api/book` snapshot so reading, notes, Pomodoro, and saved quizzes keep working offline even when the server is stopped.
+Browser **IndexedDB** (`recall_db`: `meta`, `chapters`, `ai_cache` with binary TTS `Blob`s, and `outbox`) caches the workspace for offline reading, search, quizzes, notes, and queued edits (with one-time migration from legacy `localStorage`).
+
+## Phase 1 Dependability & Efficiency
+- **Auth (`auth.py`)**: Single-user `scrypt` password hashing (`python auth.py --hash-password`), HMAC-signed `HttpOnly; SameSite=Lax` cookies, `Bearer` / `X-API-Key` token auth, CSRF + `Origin` validation, 5/15m login lockout, and SQLite-persisted logout revocations. Off on `127.0.0.1` by default; strictly required when binding non-loopback `HOST` or `RECALL_REQUIRE_AUTH=1`.
+- **Deployment safety (`server.py`)**: Security headers (`CSP`, `nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`, `HSTS` under HTTPS), strict CORS allowlist, per-route body caps, 30s socket timeout, rate limits (`429` + `Retry-After`), `ETag`/`304` on static assets, `SIGTERM` shutdown, `%PDF-` magic-byte checks, and HTTPS + 25 MB bounded download guard on Doc AI output.
+- **Full-text search (`search_index.py`)**: SQLite FTS5 (`unicode61`, BM25) over chapters, notes, quiz questions/options/explanations, and PRs, with persistent connection reuse, incremental updates, token fallback, `POST /api/search/rebuild`, and offline IndexedDB search.
+- **AI caching & idempotency (`ai_cache.py`)**: Content-addressed SQLite WAL cache + `cache/tts/*.wav` with TTL, LRU cap (`RECALL_CACHE_MAX_MB`), `X-Recall-Cache: HIT|MISS`, `force_refresh`, `GET /api/cache/stats`, `POST /api/cache/clear`, and `Idempotency-Key` replay on mutating create/log endpoints. Quizzes remain uncached by default (`cache: true` opts in).
+- **Stronger Markdown & offline retry queue (`static/markdown.js`, `static/sync.js`)**: Placeholder-protected inline spans, URL allowlist, aligned GFM tables, task lists, nested lists, code fences with Copy button, and exponential-backoff outbox with `401` pause, `409` conflict, and `4xx` dead-letter handling.
 
 ---
 
@@ -82,6 +90,10 @@ The script creates `.venv` when needed, installs the listed dependencies, and st
 ## Verify
 ```bash
 python -m unittest discover -s tests -v
+node --check static/markdown.js
+node --check static/db.js
+node --check static/sync.js
 node --check static/app.js
 node --check static/sw.js
+node --test tests/frontend.test.mjs
 ```

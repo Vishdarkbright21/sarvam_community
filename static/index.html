@@ -24,7 +24,15 @@
         <span id="connection-label">Checking...</span>
       </div>
 
-      <input id="search-input" class="input search-input" type="search" placeholder="Search chapters & notes (Ctrl+K)" aria-label="Search chapters and notes" />
+      <div class="search-wrap">
+        <input id="search-input" class="input search-input" type="search" placeholder="Search chapters, notes, quizzes (Ctrl+K)" aria-label="Search chapters, notes, and quizzes" autocomplete="off" />
+        <div id="search-results" class="search-results" hidden role="listbox" aria-label="Search results"></div>
+      </div>
+
+      <button class="sync-queue-pill" id="sync-queue-pill" type="button" hidden>
+        <span id="sync-queue-label">0 pending</span>
+      </button>
+      <div id="sync-queue-panel" class="sync-queue-panel" hidden></div>
 
       <div class="sidebar-actions">
         <button class="btn btn-primary btn-block" id="upload-pdf-btn" type="button">Upload PDF (Local)</button>
@@ -58,7 +66,10 @@
 
       <div class="sidebar-footer">
         <div class="model-tag"><code id="model-name">sarvam-105b</code> · <span id="products-count">6 APIs</span> · <span id="mcp-count">23 MCP</span></div>
-        <button class="link-btn" id="theme-toggle" type="button">Theme: Light</button>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="link-btn" id="logout-btn" type="button" hidden>Logout</button>
+          <button class="link-btn" id="theme-toggle" type="button">Theme: Light</button>
+        </div>
       </div>
     </aside>
 
@@ -360,6 +371,27 @@
     </aside>
   </div>
 
+  <div id="auth-overlay" class="auth-overlay" hidden>
+    <form id="auth-form" class="auth-card">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div>
+          <div class="brand-name">Sign in to Recall</div>
+          <div class="brand-sub">Authentication is enabled for this deployment</div>
+        </div>
+      </div>
+      <label class="muted small" for="auth-user-input">Username</label>
+      <input id="auth-user-input" class="input" type="text" autocomplete="username" value="admin" required />
+      <label class="muted small" for="auth-pass-input">Password</label>
+      <input id="auth-pass-input" class="input" type="password" autocomplete="current-password" required />
+      <div id="auth-error" class="auth-error" hidden></div>
+      <button class="btn btn-primary btn-block" id="auth-submit-btn" type="submit">Sign In</button>
+    </form>
+  </div>
+
+  <script src="/markdown.js"></script>
+  <script src="/db.js"></script>
+  <script src="/sync.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

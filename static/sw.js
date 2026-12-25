@@ -1,8 +1,11 @@
-const CACHE_NAME = "recall-shell-v7";
+const CACHE_NAME = "recall-shell-v10";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
   "/styles.css",
+  "/markdown.js",
+  "/db.js",
+  "/sync.js",
   "/app.js",
   "/manifest.webmanifest"
 ];

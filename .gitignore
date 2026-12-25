@@ -1,4 +1,4 @@
-.env
+﻿.env
 .env.*
 !.env.example
 __pycache__/
@@ -11,3 +11,7 @@ audio/
 .ruff_cache/
 .coverage
 htmlcov/
+cache/
+*.db
+*.db-wal
+*.db-shm

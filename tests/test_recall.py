@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import base64
 from io import BytesIO
 import json
@@ -16,8 +17,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import ai_cache
 import mcp_server
 import recall_store as store
+import search_index
 from diff_utils import compute_line_diff
 from document_ai_service import split_markdown_into_chapters
 from pdf_service import extract_chapters_from_pdf
@@ -40,8 +43,9 @@ def _make_sample_pdf() -> bytes:
     return buf.getvalue()
 
 
+@contextmanager
 def _patch_store_dir(tmp: Path):
-    return patch.multiple(
+    with patch.multiple(
         store,
         ROOT_DIR=tmp,
         CHAPTERS_DIR=tmp / "chapters",
@@ -56,7 +60,12 @@ def _patch_store_dir(tmp: Path):
         POMODORO_MD=tmp / "notes" / "POMODORO_LOG.md",
         QUIZZES_DIR=tmp / "quizzes",
         QUIZZES_JSON=tmp / "quizzes" / "quizzes.json",
-    )
+    ):
+        try:
+            yield
+        finally:
+            ai_cache.close_connection()
+            search_index.close_connection()
 
 
 class TestDiffUtils(unittest.TestCase):
@@ -204,7 +213,7 @@ class TestHttpServer(unittest.TestCase):
     def setUpClass(cls):
         cls.tmpdir = tempfile.TemporaryDirectory()
         cls.patcher = _patch_store_dir(Path(cls.tmpdir.name))
-        cls.patcher.start()
+        cls.patcher.__enter__()
         cls.httpd = run_server("127.0.0.1", 0)
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
@@ -214,7 +223,7 @@ class TestHttpServer(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.httpd.server_close()
-        cls.patcher.stop()
+        cls.patcher.__exit__(None, None, None)
         cls.tmpdir.cleanup()
 
     def _url(self, path: str) -> str:
