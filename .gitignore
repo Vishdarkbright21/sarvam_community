@@ -5,3 +5,7 @@ __pycache__/
 *.py[cod]
 *.tmp
 audio/
+cache/
+*.db
+*.db-wal
+*.db-shm

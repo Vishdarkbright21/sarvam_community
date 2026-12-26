@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import search_index
 from diff_utils import compute_line_diff
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -242,6 +243,131 @@ def read_chapter(chapter_id: str) -> Dict[str, Any]:
         }
 
 
+def _sync_search_db() -> None:
+    search_index.SEARCH_DB = ROOT_DIR / "cache" / "search.db"
+
+
+def _quiz_body(quiz: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    for q in quiz.get("questions") or []:
+        if not isinstance(q, dict):
+            continue
+        parts.append(str(q.get("question", "")))
+        for opt in q.get("options") or []:
+            parts.append(str(opt))
+        parts.append(str(q.get("explanation", "")))
+    return "\n".join(p for p in parts if p)
+
+
+def _index_chapter(ch: Dict[str, Any]) -> None:
+    try:
+        _sync_search_db()
+        search_index.upsert_document(
+            "chapter",
+            ch["id"],
+            ch.get("title", ""),
+            ch.get("sectionTitle", ""),
+            ch.get("content", ""),
+        )
+    except Exception:
+        pass
+
+
+def _index_note(note: Dict[str, Any]) -> None:
+    try:
+        _sync_search_db()
+        search_index.upsert_document(
+            "note",
+            note["id"],
+            f"[{note.get('tag', 'Note')}] {note.get('chapterTitle') or 'General'}",
+            note.get("tag", "Note"),
+            note.get("text", ""),
+        )
+    except Exception:
+        pass
+
+
+def _index_quiz(quiz: Dict[str, Any]) -> None:
+    try:
+        _sync_search_db()
+        search_index.upsert_document(
+            "quiz",
+            quiz["id"],
+            quiz.get("title", ""),
+            quiz.get("language", ""),
+            _quiz_body(quiz),
+        )
+    except Exception:
+        pass
+
+
+def _index_proposal(prop: Dict[str, Any]) -> None:
+    try:
+        _sync_search_db()
+        search_index.upsert_document(
+            "proposal",
+            prop["id"],
+            prop.get("summary", ""),
+            f"{prop.get('status', 'pending')} · {prop.get('chapterTitle') or prop.get('source', '')}",
+            prop.get("rationale", ""),
+        )
+    except Exception:
+        pass
+
+
+def _index_delete(doc_type: str, item_id: str) -> None:
+    try:
+        _sync_search_db()
+        search_index.delete_document(doc_type, item_id)
+    except Exception:
+        pass
+
+
+def rebuild_search_index() -> int:
+    with _LOCK:
+        ensure_layout()
+        _sync_search_db()
+        docs: List[Dict[str, str]] = []
+        for ch in list_chapters():
+            try:
+                full = read_chapter(ch["id"])
+                docs.append({
+                    "doc_type": "chapter",
+                    "item_id": full["id"],
+                    "title": full.get("title", ""),
+                    "subtitle": full.get("sectionTitle", ""),
+                    "body": full.get("content", ""),
+                })
+            except Exception:
+                continue
+        for note in load_notes():
+            docs.append({
+                "doc_type": "note",
+                "item_id": note["id"],
+                "title": f"[{note.get('tag', 'Note')}] {note.get('chapterTitle') or 'General'}",
+                "subtitle": note.get("tag", "Note"),
+                "body": note.get("text", ""),
+            })
+        for quiz in load_quizzes():
+            docs.append({
+                "doc_type": "quiz",
+                "item_id": quiz["id"],
+                "title": quiz.get("title", ""),
+                "subtitle": quiz.get("language", ""),
+                "body": _quiz_body(quiz),
+            })
+        for prop in _load_all_proposals_unlocked():
+            docs.append({
+                "doc_type": "proposal",
+                "item_id": prop["id"],
+                "title": prop.get("summary", ""),
+                "subtitle": f"{prop.get('status', 'pending')} · {prop.get('chapterTitle') or prop.get('source', '')}",
+                "body": prop.get("rationale", ""),
+            })
+        search_index.rebuild_index(docs)
+        return len(docs)
+
+
 def create_chapter(
     title: str,
     content: str,
@@ -272,7 +398,9 @@ def create_chapter(
             "updatedAt": _now_iso(),
         })
         _save_sections_raw(data)
-        return read_chapter(rel)
+        created = read_chapter(rel)
+        _index_chapter(created)
+        return created
 
 
 def update_chapter(
@@ -281,12 +409,17 @@ def update_chapter(
     title: Optional[str] = None,
     content: Optional[str] = None,
     detected_language: Optional[str] = None,
+    base_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
     norm_id = chapter_id.replace("\\", "/").lstrip("/")
     with _LOCK:
         path = _safe_chapter_path(norm_id)
         if not path.is_file():
             raise NotFoundError(f"Chapter not found: {norm_id}")
+        if base_sha256:
+            current_sha = _sha256(path.read_text(encoding="utf-8"))
+            if base_sha256 != current_sha:
+                raise ConflictError("Chapter changed on disk since you started editing. Reload and merge your changes.")
         if content is not None:
             _atomic_write(path, content)
         data = _load_sections_raw()
@@ -303,7 +436,9 @@ def update_chapter(
                     break
         if updated:
             _save_sections_raw(data)
-        return read_chapter(norm_id)
+        ch = read_chapter(norm_id)
+        _index_chapter(ch)
+        return ch
 
 
 def delete_chapter(chapter_id: str) -> Dict[str, Any]:
@@ -326,13 +461,16 @@ def delete_chapter(chapter_id: str) -> Dict[str, Any]:
                 bfile = BACKUPS_DIR / f"{prop['id']}.md"
                 if bfile.exists():
                     bfile.unlink()
+                _index_delete("proposal", prop["id"])
         notes = [n for n in load_notes() if n.get("chapterId") != norm_id]
         save_notes(notes)
+        _index_delete("chapter", norm_id)
         return {"deleted": norm_id}
 
 
 def _save_proposal(proposal: Dict[str, Any]) -> Dict[str, Any]:
     _write_json(PROPOSALS_DIR / f"{proposal['id']}.json", proposal)
+    _index_proposal(proposal)
     return proposal
 
 
@@ -667,6 +805,7 @@ def add_note(text: str, tag: str = "Note", chapter_id: str = "", chapter_title: 
         }
         notes.append(note)
         save_notes(notes)
+        _index_note(note)
         return note
 
 
@@ -677,6 +816,7 @@ def toggle_note_pin(note_id: str) -> Dict[str, Any]:
             if n.get("id") == note_id:
                 n["pinned"] = not bool(n.get("pinned"))
                 save_notes(notes)
+                _index_note(n)
                 return n
         raise NotFoundError(f"Note not found: {note_id}")
 
@@ -688,6 +828,7 @@ def delete_note(note_id: str) -> Dict[str, Any]:
         if len(kept) == len(notes):
             raise NotFoundError(f"Note not found: {note_id}")
         save_notes(kept)
+        _index_delete("note", note_id)
         return {"deleted": note_id}
 
 
@@ -768,6 +909,7 @@ def save_quiz(title: str, questions: List[Dict[str, Any]], chapter_id: str = "",
         }
         quizzes.append(quiz)
         _write_json(QUIZZES_JSON, quizzes)
+        _index_quiz(quiz)
         return quiz
 
 
@@ -790,25 +932,71 @@ def delete_quiz(quiz_id: str) -> Dict[str, Any]:
         if len(kept) == len(quizzes):
             raise NotFoundError(f"Quiz not found: {quiz_id}")
         _write_json(QUIZZES_JSON, kept)
+        _index_delete("quiz", quiz_id)
         return {"deleted": quiz_id}
 
 
-def search_recall(query: str, limit: int = 12) -> Dict[str, Any]:
-    q = (query or "").strip().lower()
-    if not q:
-        return {"chapters": [], "notes": [], "quizzes": []}
-    chap_hits = []
-    for ch in list_chapters():
-        full = read_chapter(ch["id"])
-        if q in ch["title"].lower() or q in full["content"].lower():
-            idx = full["content"].lower().find(q)
-            snippet = full["content"][max(0, idx - 60): idx + 120].replace("\n", " ") if idx >= 0 else ""
-            chap_hits.append({"id": ch["id"], "title": ch["title"], "sectionTitle": ch["sectionTitle"], "snippet": snippet})
-            if len(chap_hits) >= limit:
-                break
-    note_hits = [n for n in load_notes() if q in n.get("text", "").lower()][:limit]
-    quiz_hits = [qz for qz in load_quizzes() if q in qz.get("title", "").lower()][:limit]
-    return {"chapters": chap_hits, "notes": note_hits, "quizzes": quiz_hits}
+def search_recall(
+    query: str,
+    limit: int = 12,
+    types: Optional[List[str]] = None,
+    use_fts: bool = True,
+) -> Dict[str, Any]:
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return {"chapters": [], "notes": [], "quizzes": [], "proposals": [], "results": [], "engine": "fts5" if search_index.FTS5_AVAILABLE else "token"}
+    _sync_search_db()
+    if not search_index.is_initialized():
+        rebuild_search_index()
+
+    hits = search_index.search(clean_q, types=types, limit=max(limit * 2, 24), use_fts=use_fts)
+    notes_by_id = {n.get("id"): n for n in load_notes()}
+    quizzes_by_id = {qz.get("id"): qz for qz in load_quizzes()}
+    props_by_id = {p.get("id"): p for p in list_proposals()}
+
+    chap_hits: List[Dict[str, Any]] = []
+    note_hits: List[Dict[str, Any]] = []
+    quiz_hits: List[Dict[str, Any]] = []
+    prop_hits: List[Dict[str, Any]] = []
+    for h in hits:
+        ht = h["type"]
+        if ht == "chapter" and len(chap_hits) < limit:
+            chap_hits.append({
+                "id": h["id"],
+                "title": h["title"],
+                "sectionTitle": h["subtitle"],
+                "snippet": h["snippet"],
+                "highlights": h["highlights"],
+                "score": h["score"],
+            })
+        elif ht == "note" and len(note_hits) < limit:
+            full_note = notes_by_id.get(h["id"])
+            if full_note:
+                note_hits.append({**full_note, "snippet": h["snippet"], "highlights": h["highlights"], "score": h["score"]})
+        elif ht == "quiz" and len(quiz_hits) < limit:
+            full_quiz = quizzes_by_id.get(h["id"])
+            if full_quiz:
+                quiz_hits.append({**full_quiz, "snippet": h["snippet"], "highlights": h["highlights"], "score": h["score"]})
+        elif ht == "proposal" and len(prop_hits) < limit:
+            full_prop = props_by_id.get(h["id"])
+            if full_prop:
+                prop_hits.append({
+                    "id": full_prop["id"],
+                    "summary": full_prop.get("summary", ""),
+                    "status": full_prop.get("status", "pending"),
+                    "chapterId": full_prop.get("chapterId", ""),
+                    "snippet": h["snippet"],
+                    "highlights": h["highlights"],
+                    "score": h["score"],
+                })
+    return {
+        "chapters": chap_hits,
+        "notes": note_hits,
+        "quizzes": quiz_hits,
+        "proposals": prop_hits,
+        "results": hits[:limit],
+        "engine": "fts5" if (use_fts and search_index.FTS5_AVAILABLE) else "token",
+    }
 
 
 def get_study_context() -> Dict[str, Any]:

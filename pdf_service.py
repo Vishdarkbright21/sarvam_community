@@ -46,6 +46,8 @@ def extract_chapters_from_pdf(data: bytes, filename: str = "document.pdf", pages
         raise ValueError("Uploaded PDF is empty.")
     if len(data) > MAX_PDF_BYTES:
         raise ValueError("PDF exceeds the 15 MB limit.")
+    if not data[:1024].lstrip().startswith(b"%PDF-"):
+        raise ValueError("Uploaded file is not a valid PDF (missing %PDF- header).")
     if pages_per_chapter < 1:
         pages_per_chapter = 3
 

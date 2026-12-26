@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: recall-sarvam
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: HOST=0.0.0.0 python server.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: RECALL_AUTH_USER
+        value: admin
+      - key: RECALL_PASSWORD_HASH
+        sync: false
+      - key: RECALL_SESSION_SECRET
+        generateValue: true
+      - key: RECALL_REQUIRE_AUTH
+        value: "1"
