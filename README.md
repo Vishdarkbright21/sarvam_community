@@ -1,4 +1,4 @@
-# Recall — Read, Quiz, Remember
+# Recall — Remember What You Need
 
 > **Track:** Learn a New Skill · Built with **Sarvam AI**  
 > An **empty, ready-to-fill GitBook-style study OS** combining the full disk-backed architecture of `interviews` (`recall_store.py` + `mcp_server.py` + `reviews/` + `notes/`) with **5 Sarvam AI products** across **11 Indian languages**.
