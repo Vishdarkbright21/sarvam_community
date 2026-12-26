@@ -1,7 +1,10 @@
 import hashlib
+import html
 import json
 import re
-from typing import Any, Dict, List
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Dict, Iterator, List, Optional
 from pydantic import BaseModel, Field, field_validator
 from sarvamai import SarvamAI
 
@@ -235,8 +238,41 @@ def truncate_for_tts(text: str, limit: int = MAX_TTS_CHARS) -> str:
     return chunks[0] if chunks else ""
 
 
+_BYOK_API_KEY: ContextVar[Optional[str]] = ContextVar("recall_byok_api_key", default=None)
+_BYOK_STRICT: ContextVar[bool] = ContextVar("recall_byok_strict", default=False)
+
+
+class MissingApiKeyError(ValueError):
+    pass
+
+
+@contextmanager
+def use_api_key(api_key: Optional[str], *, strict: bool = True) -> Iterator[None]:
+    tok_key = _BYOK_API_KEY.set((api_key or "").strip() or None)
+    tok_strict = _BYOK_STRICT.set(strict)
+    try:
+        yield
+    finally:
+        _BYOK_API_KEY.reset(tok_key)
+        _BYOK_STRICT.reset(tok_strict)
+
+
 def _make_client() -> SarvamAI:
-    return SarvamAI(api_subscription_key=get_api_key())
+    override = _BYOK_API_KEY.get()
+    if _BYOK_STRICT.get():
+        if not override:
+            raise MissingApiKeyError("No Sarvam API key saved for your account. Add your key in Settings.")
+        return SarvamAI(api_subscription_key=override)
+    return SarvamAI(api_subscription_key=override or get_api_key())
+
+
+def verify_api_key(api_key: str) -> Dict[str, Any]:
+    clean = (api_key or "").strip()
+    if not clean:
+        raise MissingApiKeyError("API key cannot be empty.")
+    client = SarvamAI(api_subscription_key=clean)
+    resp = client.text.identify_language(input="hello world")
+    return {"ok": True, "language_code": getattr(resp, "language_code", "en-IN")}
 
 
 def _chat(
@@ -500,7 +536,7 @@ def translate_chapter(
     else:
         source_code = _resolve_indian_code(source_language)
     if source_code == target_code:
-        source_code = "en-IN" if target_code != "en-IN" else "hi-IN"
+        raise ValueError("Source and target language are the same. Pick a different target language.")
 
     # mayura:v1 only supports hi-IN, bn-IN, gu-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN
     chunks = chunk_text(raw, limit=cfg["chunk_chars"], strip_markdown=False)
@@ -518,7 +554,7 @@ def translate_chapter(
             model=model_used,
             mode=mode_used,
         )
-        translated_parts.append((response.translated_text or "").strip())
+        translated_parts.append(html.unescape(response.translated_text or "").strip())
         if response.source_language_code:
             actual_source = response.source_language_code
 

@@ -1,5 +1,6 @@
 (function (global) {
   const DB_NAME = "recall_db";
+  let currentDbName = DB_NAME;
   const DB_VERSION = 1;
   const STORES = ["meta", "chapters", "ai_cache", "outbox"];
 
@@ -11,7 +12,39 @@
   };
 
   let dbPromise = null;
+  let dbInstance = null;
   let useMemoryOnly = false;
+
+  function setUserScope(userId) {
+    const safe = String(userId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+    const nextName = safe ? `${DB_NAME}_${safe}` : DB_NAME;
+    if (nextName === currentDbName) return;
+    if (dbInstance) {
+      try { dbInstance.close(); } catch {}
+      dbInstance = null;
+    }
+    dbPromise = null;
+    currentDbName = nextName;
+    STORES.forEach((s) => memory[s].clear());
+  }
+
+  async function clearCurrentUserData() {
+    STORES.forEach((s) => memory[s].clear());
+    const db = await openDb();
+    if (!db) return;
+    for (const storeName of STORES) {
+      await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(storeName, "readwrite");
+          tx.objectStore(storeName).clear();
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+  }
 
   function openDb() {
     if (useMemoryOnly) return Promise.resolve(null);
@@ -20,9 +53,10 @@
       useMemoryOnly = true;
       return Promise.resolve(null);
     }
+    const targetName = currentDbName;
     dbPromise = new Promise((resolve) => {
       try {
-        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        const req = indexedDB.open(targetName, DB_VERSION);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
@@ -30,7 +64,10 @@
           if (!db.objectStoreNames.contains("ai_cache")) db.createObjectStore("ai_cache", { keyPath: "key" });
           if (!db.objectStoreNames.contains("outbox")) db.createObjectStore("outbox", { keyPath: "id" });
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+          dbInstance = req.result;
+          resolve(req.result);
+        };
         req.onerror = () => {
           useMemoryOnly = true;
           resolve(null);
@@ -213,6 +250,8 @@
 
   const api = {
     STORES,
+    setUserScope,
+    clearCurrentUserData,
     openDb,
     migrateFromLocalStorage,
     getBook: () => idbGet("meta", "book"),

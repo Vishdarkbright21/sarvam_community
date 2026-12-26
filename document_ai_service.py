@@ -10,9 +10,8 @@ from typing import Any, Dict, List
 from sarvamai import SarvamAI
 
 import ai_cache
-from env_config import get_api_key
 from pdf_service import MAX_PDF_BYTES
-from sarvam_service import SUPPORTED_LANGUAGES
+from sarvam_service import SUPPORTED_LANGUAGES, _make_client
 
 TERMINAL_STATUSES = {"completed", "partially_completed", "failed", "rejected"}
 VALID_CONTENT_TYPES = {"printed", "handwritten", "mixed"}
@@ -100,7 +99,7 @@ def parse_pdf_with_doc_ai(
             return {**cached, "cached": True, "cache_key": cache_key[:12]}
 
     safe_name = Path(filename or "document.pdf").name or "document.pdf"
-    client = SarvamAI(api_subscription_key=get_api_key())
+    client = _make_client()
     job = client.doc_ai.parse(
         file=[(safe_name, pdf_bytes, "application/pdf")],
         language=lang_code,

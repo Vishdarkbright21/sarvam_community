@@ -25,7 +25,7 @@
       </div>
 
       <div class="search-wrap">
-        <input id="search-input" class="input search-input" type="search" placeholder="Search chapters, notes, quizzes (Ctrl+K)" aria-label="Search chapters, notes, and quizzes" autocomplete="off" />
+        <input id="search-input" class="input search-input" type="search" placeholder="Search... (Ctrl+K)" aria-label="Search chapters, notes, and quizzes" autocomplete="off" />
         <div id="search-results" class="search-results" hidden role="listbox" aria-label="Search results"></div>
       </div>
 
@@ -65,9 +65,15 @@
       <div class="pr-list" id="pr-list"></div>
 
       <div class="sidebar-footer">
-        <div class="model-tag"><code id="model-name">sarvam-105b</code> · <span id="products-count">12 APIs</span> · <span id="mcp-count">29 MCP</span></div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <button class="link-btn" id="logout-btn" type="button" hidden>Logout</button>
+        <div class="model-tag">
+          <span id="ai-caps-tag" hidden><code id="model-name">sarvam-105b</code> · <span id="products-count">12 APIs</span> · <span id="mcp-count">29 MCP</span></span>
+          <span id="no-key-tag">AI inactive · Add key in Settings</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:10px">
+            <button class="link-btn" id="settings-btn" type="button" hidden>Settings</button>
+            <button class="link-btn" id="logout-btn" type="button" hidden>Logout</button>
+          </div>
           <button class="link-btn" id="theme-toggle" type="button">Theme: Light</button>
         </div>
       </div>
@@ -348,7 +354,7 @@
             <span class="badge badge-online">STT + 105B</span>
           </div>
           <p class="muted tiny">Explain a concept aloud in Hindi, Hinglish, or English — only calls Sarvam when you click.</p>
-          <input id="recall-question-input" class="input" type="text" placeholder="Question (optional — defaults to chapter summary)" />
+          <input id="recall-question-input" class="input" type="text" placeholder="Question (optional)" />
           <textarea id="recall-answer-input" class="textarea" rows="3" placeholder="Speak or type your answer here..."></textarea>
           <div class="voice-row">
             <button class="btn btn-secondary btn-sm" id="recall-record-btn" type="button">Record Answer</button>
@@ -440,17 +446,68 @@
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">R</div>
         <div>
-          <div class="brand-name">Sign in to Recall</div>
-          <div class="brand-sub">Authentication is enabled for this deployment</div>
+          <div class="brand-name" id="auth-heading">Sign in to Recall</div>
+          <div class="brand-sub" id="auth-subheading">Your private study workspace &amp; encrypted Sarvam API key</div>
         </div>
       </div>
-      <label class="muted small" for="auth-user-input">Username</label>
+      <div id="auth-mode-tabs" class="auth-mode-tabs" hidden>
+        <button class="mode-btn active" id="auth-tab-login" type="button">Sign In</button>
+        <button class="mode-btn" id="auth-tab-signup" type="button">Create Account</button>
+      </div>
+      <div id="auth-name-wrap" hidden>
+        <label class="muted small" for="auth-name-input">Name</label>
+        <input id="auth-name-input" class="input" type="text" autocomplete="name" placeholder="Your name" />
+      </div>
+      <label class="muted small" for="auth-user-input" id="auth-user-label">Email or Username</label>
       <input id="auth-user-input" class="input" type="text" autocomplete="username" value="admin" required />
       <label class="muted small" for="auth-pass-input">Password</label>
       <input id="auth-pass-input" class="input" type="password" autocomplete="current-password" required />
       <div id="auth-error" class="auth-error" hidden></div>
       <button class="btn btn-primary btn-block" id="auth-submit-btn" type="submit">Sign In</button>
     </form>
+  </div>
+
+  <div id="settings-overlay" class="auth-overlay" hidden>
+    <div class="auth-card settings-card">
+      <div class="saved-item-row">
+        <div>
+          <div class="brand-name">Account &amp; BYOK Settings</div>
+          <div class="brand-sub" id="settings-user-label">Signed in</div>
+        </div>
+        <button class="icon-btn" id="settings-close-btn" type="button" aria-label="Close settings">×</button>
+      </div>
+
+      <div class="studio-sub">
+        <strong class="small">Personal Sarvam API Key (AES-256-GCM Encrypted)</strong>
+        <div class="muted tiny" id="settings-key-status">Not configured — AI features require your own key.</div>
+        <input id="settings-api-key-input" class="input" type="password" autocomplete="off" placeholder="Paste your sk_... Sarvam API key" />
+        <div class="voice-row">
+          <button class="btn btn-primary btn-sm" id="settings-save-key-btn" type="button">Save Key</button>
+          <button class="btn btn-secondary btn-sm" id="settings-test-key-btn" type="button">Test Key</button>
+          <button class="btn btn-ghost btn-sm danger-text" id="settings-delete-key-btn" type="button">Delete</button>
+        </div>
+      </div>
+
+      <div class="studio-sub">
+        <strong class="small">MCP / API Tokens (Per-User)</strong>
+        <div class="inline-controls">
+          <input id="settings-token-label" class="input" type="text" placeholder="Token label (e.g. Cursor laptop)" />
+          <button class="btn btn-secondary btn-sm" id="settings-create-token-btn" type="button">Create</button>
+        </div>
+        <div id="settings-token-created" class="auth-note" hidden></div>
+        <div id="settings-token-list" class="saved-list"></div>
+      </div>
+
+      <div class="studio-sub">
+        <strong class="small">Your Data</strong>
+        <div class="voice-row">
+          <button class="btn btn-secondary btn-sm" id="settings-export-btn" type="button">Export JSON Backup</button>
+          <button class="btn btn-reject btn-sm" id="settings-delete-account-btn" type="button">Delete Account</button>
+        </div>
+      </div>
+
+      <div id="settings-feedback" class="auth-error" hidden></div>
+    </div>
   </div>
 
   <script src="/markdown.js"></script>

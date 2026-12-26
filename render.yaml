@@ -1,20 +1,18 @@
 services:
   - type: web
-    name: recall-sarvam
+    name: recall-byok
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: HOST=0.0.0.0 python server.py
+    startCommand: uvicorn app_fastapi:app --host 0.0.0.0 --port $PORT --workers 2
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.0
-      - key: SARVAM_API_KEY
+      - key: DATABASE_URL
         sync: false
-      - key: RECALL_AUTH_USER
-        value: admin
-      - key: RECALL_PASSWORD_HASH
-        sync: false
-      - key: RECALL_SESSION_SECRET
+      - key: RECALL_MASTER_KEY
         generateValue: true
-      - key: RECALL_REQUIRE_AUTH
+      - key: RECALL_COOKIE_SECURE
         value: "1"
+      - key: RECALL_AI_RATE_LIMIT_PER_MIN
+        value: "30"

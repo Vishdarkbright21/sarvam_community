@@ -156,7 +156,15 @@
       flushQuote();
 
       if (!trimmed) {
-        closeListsTo(0);
+        let nextIdx = i + 1;
+        while (nextIdx < lines.length && !lines[nextIdx].trim()) nextIdx += 1;
+        const nextTrim = (lines[nextIdx] || "").trim();
+        const topTag = listStack.length ? listStack[listStack.length - 1].tag : null;
+        const continuesOl = topTag === "ol" && /^\d+[.)]\s+/.test(nextTrim);
+        const continuesUl = topTag === "ul" && /^[-*+]\s+/.test(nextTrim);
+        if (!continuesOl && !continuesUl) {
+          closeListsTo(0);
+        }
         continue;
       }
 

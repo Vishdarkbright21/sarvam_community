@@ -48,15 +48,43 @@ window.RecallExtensions = (() => {
     audioEl.play().catch(() => {});
   }
 
+  let cachedEl = null;
+  let cachedEscape = null;
+
+  function reset() {
+    tutorHistory = [];
+    if (tutorAudioUrl) {
+      try { URL.revokeObjectURL(tutorAudioUrl); } catch {}
+      tutorAudioUrl = null;
+    }
+    if (cachedEl) {
+      renderTutorThread(cachedEl, cachedEscape || ((s) => String(s ?? "")));
+      const ta = cachedEl("tutor-audio");
+      if (ta) { ta.pause(); ta.removeAttribute("src"); ta.hidden = true; }
+      const sel = cachedEl("studio-dict-select");
+      if (sel) sel.innerHTML = `<option value="">None (default Bulbul pronunciation)</option>`;
+      const prOut = cachedEl("prism-pr-output");
+      if (prOut) { prOut.hidden = true; prOut.innerHTML = ""; }
+      const hint = cachedEl("prism-note-hint");
+      if (hint) { hint.hidden = true; hint.textContent = ""; }
+      const badge = cachedEl("prism-triage-badge");
+      if (badge) { badge.hidden = true; badge.textContent = ""; }
+    }
+  }
+
   function init(ctx) {
-    const { el, prefs, savePrefs, apiGet, apiPost, authHeaders, activeChapterFull, getActivePrId, showToast, escapeHtml } = ctx;
+    const { el, getPrefs, prefs, savePrefs, apiGet, apiPost, authHeaders, activeChapterFull, getActivePrId, onApiError, showToast, escapeHtml } = ctx;
+    const readPrefs = () => (typeof getPrefs === "function" ? getPrefs() : prefs);
+    cachedEl = el;
+    cachedEscape = escapeHtml;
 
     const modelSel = el("model-select");
     if (modelSel) {
       modelSel.onchange = (e) => {
-        prefs.model = e.target.value;
+        const p = readPrefs();
+        p.model = e.target.value;
         savePrefs();
-        el("model-name").textContent = prefs.model;
+        el("model-name").textContent = p.model;
       };
     }
 
@@ -67,7 +95,7 @@ window.RecallExtensions = (() => {
         refreshModelsBtn.textContent = "...";
         try {
           const data = await apiGet("/api/ai/models?refresh=1");
-          populateModels(el, prefs, data.models || []);
+          populateModels(el, readPrefs(), data.models || []);
           showToast(`Loaded ${(data.models || []).length} models (${data.source}).`, "success");
         } catch (err) {
           showToast(err.message, "error");
@@ -170,14 +198,17 @@ window.RecallExtensions = (() => {
                 headers: authHeaders({
                   "Content-Type": blob.type || "audio/webm",
                   "X-Filename": encodeURIComponent("note_dictate.webm"),
-                  "X-Language": encodeURIComponent(prefs.language),
+                  "X-Language": encodeURIComponent(readPrefs().language),
                   "X-Preset": "clean",
                   "X-Chapter-Id": encodeURIComponent(ch?.id || "")
                 }),
                 body: await blob.arrayBuffer()
               });
               const data = await res.json().catch(() => ({}));
-              if (!res.ok) throw new Error(data.error || "Sarvam Dictate failed.");
+              if (!res.ok) {
+                if (typeof onApiError === "function") onApiError(data, res.status);
+                throw new Error(data.error || "Sarvam Dictate failed.");
+              }
               const box = el("note-input");
               box.value = box.value ? `${box.value}\n${data.text}` : data.text;
               const fixCount = (data.corrections || []).length;
@@ -213,16 +244,17 @@ window.RecallExtensions = (() => {
       sendBtn.disabled = true;
       sendBtn.textContent = "Thinking...";
       try {
+        const p = readPrefs();
         const res = await apiPost("/api/ai/voice-tutor", {
           chapter_id: ch.id,
           user_text: text,
           history: tutorHistory,
-          language: prefs.language,
-          speaker: prefs.speaker,
-          pace: Number(prefs.pace || 1.0),
-          model: prefs.model || "sarvam-105b-conversations",
+          language: p.language,
+          speaker: p.speaker,
+          pace: Number(p.pace || 1.0),
+          model: p.model || "sarvam-105b-conversations",
           synthesize: el("tutor-speak-toggle").checked,
-          dict_id: prefs.dictId || ""
+          dict_id: p.dictId || ""
         });
         input.value = "";
         tutorHistory = res.history || [];
@@ -274,13 +306,16 @@ window.RecallExtensions = (() => {
                 headers: authHeaders({
                   "Content-Type": blob.type || "audio/webm",
                   "X-Filename": encodeURIComponent("tutor_q.webm"),
-                  "X-Language": encodeURIComponent(prefs.language),
+                  "X-Language": encodeURIComponent(readPrefs().language),
                   "X-Mode": "transcribe"
                 }),
                 body: await blob.arrayBuffer()
               });
               const data = await res.json().catch(() => ({}));
-              if (!res.ok) throw new Error(data.error || "STT failed.");
+              if (!res.ok) {
+                if (typeof onApiError === "function") onApiError(data, res.status);
+                throw new Error(data.error || "STT failed.");
+              }
               el("tutor-input").value = data.transcript;
               await sendTutorTurn();
             } catch (err) {
@@ -311,7 +346,7 @@ window.RecallExtensions = (() => {
             const opt = document.createElement("option");
             opt.value = id;
             opt.textContent = `Dictionary ${id.slice(0, 12)}`;
-            if (id === prefs.dictId) opt.selected = true;
+            if (id === readPrefs().dictId) opt.selected = true;
             sel.appendChild(opt);
           }
           showToast(`Found ${data.dictionary_count || 0} pronunciation dict(s).`, "success");
@@ -323,7 +358,7 @@ window.RecallExtensions = (() => {
 
     if (el("studio-dict-select")) {
       el("studio-dict-select").onchange = (e) => {
-        prefs.dictId = e.target.value;
+        readPrefs().dictId = e.target.value;
         savePrefs();
       };
     }
@@ -342,10 +377,10 @@ window.RecallExtensions = (() => {
         }
         try {
           const created = await apiPost("/api/ai/studio/pronunciations", {
-            language_code: prefs.language,
+            language_code: readPrefs().language,
             pronunciations
           });
-          prefs.dictId = created.dictionary_id || "";
+          readPrefs().dictId = created.dictionary_id || "";
           savePrefs();
           if (el("studio-load-dicts-btn")) el("studio-load-dicts-btn").click();
           showToast(`Saved pronunciation dictionary (${created.word_count} terms).`, "success");
@@ -356,5 +391,5 @@ window.RecallExtensions = (() => {
     }
   }
 
-  return { init, populateModels };
+  return { init, populateModels, reset };
 })();

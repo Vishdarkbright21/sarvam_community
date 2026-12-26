@@ -5,8 +5,10 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent
 CACHE_DIR = ROOT_DIR / "cache"
@@ -17,6 +19,16 @@ DEFAULT_MAX_BYTES = int(os.environ.get("RECALL_CACHE_MAX_MB", "250")) * 1024 * 1
 DEFAULT_IDEMPOTENCY_TTL_SEC = 7 * 24 * 3600
 
 _LOCK = threading.RLock()
+_GLOBAL_CACHE_DISABLED: ContextVar[bool] = ContextVar("recall_global_cache_disabled", default=False)
+
+
+@contextmanager
+def disable_global_cache() -> Iterator[None]:
+    tok = _GLOBAL_CACHE_DISABLED.set(True)
+    try:
+        yield
+    finally:
+        _GLOBAL_CACHE_DISABLED.reset(tok)
 
 
 def _now() -> float:
@@ -90,6 +102,8 @@ def _unlink_safe(path_str: Optional[str]) -> None:
 
 
 def get_json(cache_key: str) -> Optional[Dict[str, Any]]:
+    if _GLOBAL_CACHE_DISABLED.get():
+        return None
     now = _now()
     with _LOCK:
         conn = _connect()
@@ -127,6 +141,8 @@ def set_json(
     ttl_sec: float = 30 * 24 * 3600,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> None:
+    if _GLOBAL_CACHE_DISABLED.get():
+        return
     now = _now()
     serialized = json.dumps(payload, ensure_ascii=False)
     size = len(serialized.encode("utf-8"))
@@ -153,6 +169,8 @@ def set_json(
 
 
 def get_tts(cache_key: str) -> Optional[Dict[str, Any]]:
+    if _GLOBAL_CACHE_DISABLED.get():
+        return None
     now = _now()
     with _LOCK:
         conn = _connect()
@@ -192,6 +210,8 @@ def set_tts(
     ttl_sec: float = 30 * 24 * 3600,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> None:
+    if _GLOBAL_CACHE_DISABLED.get():
+        return
     audio_b64 = str(result.get("audio_base64") or "")
     if not audio_b64:
         return

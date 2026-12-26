@@ -20,7 +20,12 @@
   ];
   const TIMER_PRESETS = { focus: 25 * 60, short: 5 * 60, long: 15 * 60 };
 
-  function loadPrefs() {
+  function prefsStorageKey(userId) {
+    const safe = String(userId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+    return safe ? `${PREFS_KEY}_${safe}` : PREFS_KEY;
+  }
+
+  function loadPrefs(userId = null) {
     const defaults = {
       theme: "light",
       language: "en-IN",
@@ -34,7 +39,7 @@
       dictId: ""
     };
     try {
-      const parsed = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+      const parsed = JSON.parse(localStorage.getItem(prefsStorageKey(userId)) || "{}");
       delete parsed.translations;
       delete parsed.explanations;
       return { ...defaults, ...parsed };
@@ -55,6 +60,9 @@
   let aiViewCache = new Map();
   let csrfToken = null;
   let authRequired = false;
+  let multiUserMode = false;
+  let currentUser = null;
+  let authMode = "login";
   let activeTtsBlobUrl = null;
   let searchTimer = null;
   let searchHitsFlat = [];
@@ -92,7 +100,46 @@
   let recordedChunks = [];
 
   function savePrefs() {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch {}
+    try { localStorage.setItem(prefsStorageKey(currentUser?.id), JSON.stringify(prefs)); } catch {}
+  }
+
+  function resetSessionState() {
+    chapterCache = {};
+    aiViewCache.clear();
+    ttsChunks = [];
+    ttsChunkIndex = 0;
+    ttsActive = false;
+    if (activeTtsBlobUrl) {
+      try { URL.revokeObjectURL(activeTtsBlobUrl); } catch {}
+      activeTtsBlobUrl = null;
+    }
+    const audioEl = el("tts-audio");
+    if (audioEl) { audioEl.pause(); audioEl.removeAttribute("src"); }
+    if (el("audio-bar")) el("audio-bar").hidden = true;
+    searchQuery = "";
+    if (el("search-input")) el("search-input").value = "";
+    hideSearchResults();
+    activeView = "reader";
+    activePrId = null;
+    activeQuizId = null;
+    quizAnswers = {};
+    quizSubmitted = false;
+    noteFilter = "chapter";
+    if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    timerMode = "focus";
+    timerRemaining = TIMER_PRESETS.focus;
+    ["explain-output", "translit-output", "recall-grade-output", "pending-pr-banner"].forEach((id) => {
+      const node = el(id);
+      if (node) { node.hidden = true; node.innerHTML = ""; }
+    });
+    if (el("note-input")) el("note-input").value = "";
+    if (el("recall-answer-input")) el("recall-answer-input").value = "";
+    if (el("recall-question-input")) el("recall-question-input").value = "";
+    if (el("explain-focus-input")) el("explain-focus-input").value = "";
+    if (el("translit-input")) el("translit-input").value = "";
+    if (el("pr-instruction-input")) el("pr-instruction-input").value = "";
+    if (window.RecallExtensions?.reset) window.RecallExtensions.reset();
+    book = { sections: [], proposals: [], notes: [], pomodoro: { settings: { focusMin: 25, shortBreakMin: 5, longBreakMin: 15, soundEnabled: true }, sessions: [] }, quizzes: [] };
   }
 
   function saveCache() {
@@ -174,7 +221,7 @@
     select.value = prefs.language;
     el("translate-style-select").value = prefs.translateStyle || "code-mixed";
     el("pace-select").value = prefs.pace || "1.0";
-    populateVoices();
+    populateVoices(true);
   }
 
   function populateVoices(autoSwitch = false) {
@@ -230,15 +277,35 @@
     if (exp) aiViewCache.set(expKey, exp);
   }
 
-  function httpError(message, status) {
+  function httpError(message, status, code) {
     const err = new Error(message);
     err.status = status;
+    if (code) err.code = code;
     return err;
   }
 
   function showAuthOverlay(visible) {
     el("auth-overlay").hidden = !visible;
-    if (visible) el("auth-pass-input")?.focus();
+    if (el("auth-mode-tabs")) el("auth-mode-tabs").hidden = !multiUserMode;
+    if (multiUserMode) {
+      el("auth-user-label").textContent = "Email";
+      if (el("auth-user-input").value === "admin") el("auth-user-input").value = "";
+      el("auth-user-input").type = "email";
+    } else {
+      el("auth-user-label").textContent = "Username";
+      el("auth-user-input").type = "text";
+    }
+    if (visible) (el("auth-user-input").value ? el("auth-pass-input") : el("auth-user-input"))?.focus();
+  }
+
+  function setAuthMode(mode) {
+    authMode = mode === "signup" ? "signup" : "login";
+    el("auth-tab-login")?.classList.toggle("active", authMode === "login");
+    el("auth-tab-signup")?.classList.toggle("active", authMode === "signup");
+    if (el("auth-name-wrap")) el("auth-name-wrap").hidden = authMode !== "signup";
+    el("auth-heading").textContent = authMode === "signup" ? "Create your Recall account" : "Sign in to Recall";
+    el("auth-submit-btn").textContent = authMode === "signup" ? "Create Account" : "Sign In";
+    el("auth-error").hidden = true;
   }
 
   function authHeaders(extra = {}) {
@@ -247,15 +314,24 @@
     return headers;
   }
 
+  function handleApiCodeError(data, status) {
+    if (status === 400 && data?.code === "missing_api_key" && multiUserMode) {
+      openSettingsModal("Add your Sarvam API key below to use AI features.");
+    }
+  }
+
   async function apiGet(path) {
     const res = await fetch(path, { cache: "no-store", credentials: "same-origin" });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       authRequired = true;
       showAuthOverlay(true);
-      throw httpError(data.error || "Authentication required.", 401);
+      throw httpError(data.error || "Authentication required.", 401, data.code);
     }
-    if (!res.ok) throw httpError(data.error || `Request failed (${res.status}).`, res.status);
+    if (!res.ok) {
+      handleApiCodeError(data, res.status);
+      throw httpError(data.error || `Request failed (${res.status}).`, res.status, data.code);
+    }
     return data;
   }
 
@@ -269,22 +345,84 @@
       body: JSON.stringify(payload)
     });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && path !== "/api/auth/login") {
+    if (res.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/signup") {
       authRequired = true;
       showAuthOverlay(true);
-      throw httpError(data.error || "Authentication required.", 401);
+      throw httpError(data.error || "Authentication required.", 401, data.code);
     }
-    if (!res.ok) throw httpError(data.error || `Request failed (${res.status}).`, res.status);
+    if (!res.ok) {
+      handleApiCodeError(data, res.status);
+      throw httpError(data.error || `Request failed (${res.status}).`, res.status, data.code);
+    }
     return data;
+  }
+
+  async function apiDelete(path) {
+    const res = await fetch(path, {
+      method: "DELETE",
+      credentials: "same-origin",
+      headers: authHeaders()
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw httpError(data.error || `Request failed (${res.status}).`, res.status, data.code);
+    return data;
+  }
+
+  async function refreshSettingsModal() {
+    if (!multiUserMode) return;
+    el("settings-user-label").textContent = currentUser ? `${currentUser.displayName || currentUser.email} · ${currentUser.email}` : "Signed in";
+    try {
+      const meta = await apiGet("/api/settings/api-key");
+      el("settings-key-status").textContent = meta.configured
+        ? `Saved (encrypted): ${meta.masked}`
+        : "Not configured — add your own Sarvam API key to use AI features.";
+    } catch {}
+    try {
+      const tokRes = await apiGet("/api/settings/tokens");
+      const list = el("settings-token-list");
+      const tokens = tokRes.tokens || [];
+      list.innerHTML = tokens.length
+        ? tokens.map((t) => `<div class="saved-item"><div class="saved-item-row"><span class="small"><strong>${escapeHtml(t.label)}</strong> · ${escapeHtml(t.masked)}</span><button class="link-btn danger-text" data-revoke-tok="${escapeHtml(t.id)}" type="button">Revoke</button></div></div>`).join("")
+        : `<div class="muted tiny">No active tokens.</div>`;
+      list.querySelectorAll("[data-revoke-tok]").forEach((btn) => {
+        btn.onclick = async () => {
+          await apiPost("/api/settings/tokens/revoke", { id: btn.dataset.revokeTok });
+          await refreshSettingsModal();
+        };
+      });
+    } catch {}
+  }
+
+  function openSettingsModal(feedbackMsg = "", isInfo = false) {
+    const fb = el("settings-feedback");
+    if (feedbackMsg) {
+      fb.textContent = feedbackMsg;
+      fb.className = isInfo ? "auth-note" : "auth-error";
+      fb.hidden = false;
+    } else {
+      fb.hidden = true;
+    }
+    el("settings-token-created").hidden = true;
+    el("settings-overlay").hidden = false;
+    refreshSettingsModal();
   }
 
   async function checkAuthSession() {
     try {
       const me = await fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" }).then((r) => r.json());
       authRequired = Boolean(me.auth_required);
+      multiUserMode = Boolean(me.multi_user);
+      currentUser = me.user || null;
       csrfToken = me.csrf_token || null;
+      if (currentUser?.id && db.setUserScope) {
+        db.setUserScope(currentUser.id);
+        prefs = loadPrefs(currentUser.id);
+        populateLanguages();
+      }
       el("logout-btn").hidden = !authRequired || !me.authenticated;
+      if (el("settings-btn")) el("settings-btn").hidden = !multiUserMode || !me.authenticated;
       if (authRequired && !me.authenticated) {
+        setAuthMode("login");
         showAuthOverlay(true);
         return false;
       }
@@ -311,7 +449,7 @@
       }
       if (Array.isArray(data.voices) && data.voices.length > 0) {
         voices = data.voices;
-        populateVoices();
+        populateVoices(true);
       }
       el("model-name").textContent = prefs.model || data.model || "sarvam-105b";
       if (window.RecallExtensions && Array.isArray(data.token_factory_models)) {
@@ -320,11 +458,18 @@
       if (Array.isArray(data.products)) el("products-count").textContent = `${data.products.length} APIs`;
       if (typeof data.mcp_tools === "number") el("mcp-count").textContent = `${data.mcp_tools} MCP`;
       if (data.api_key_configured) {
+        if (el("ai-caps-tag")) el("ai-caps-tag").hidden = false;
+        if (el("no-key-tag")) el("no-key-tag").hidden = true;
         pill.className = "status-pill online";
-        label.textContent = "Online · Sarvam AI + MCP ready";
+        label.textContent = multiUserMode ? "Online · Personal key ready" : "Online · Sarvam AI + MCP ready";
       } else {
+        if (el("ai-caps-tag")) el("ai-caps-tag").hidden = true;
+        if (el("no-key-tag")) {
+          el("no-key-tag").hidden = false;
+          el("no-key-tag").textContent = multiUserMode ? "AI inactive · Add key in Settings" : "AI inactive · Missing .env key";
+        }
         pill.className = "status-pill offline";
-        label.textContent = "API key missing in .env";
+        label.textContent = multiUserMode ? "Add Sarvam key in Settings" : "API key missing in .env";
       }
     } catch {
       pill.className = "status-pill offline";
@@ -348,24 +493,29 @@
     }
   }
 
+  let syncInFlight = null;
   async function syncBook(silent = true) {
-    try {
-      book = await apiGet("/api/book");
-      saveCache();
-      const meta = activeChapterMeta();
-      if (meta) {
-        prefs.activeChapterId = meta.id;
-        savePrefs();
-        await loadChapter(meta.id);
+    if (syncInFlight) return syncInFlight;
+    syncInFlight = (async () => {
+      try {
+        book = await apiGet("/api/book");
+        saveCache();
+        const meta = activeChapterMeta();
+        if (meta) {
+          prefs.activeChapterId = meta.id;
+          savePrefs();
+          await loadChapter(meta.id);
+        }
+        renderAll();
+        if (syncQueue) syncQueue.flush();
+        if (!silent) showToast("Synced with disk store & MCP queue.", "success");
+      } catch (err) {
+        if (err?.status === 401) return;
+        if (!silent) showToast("Could not reach server; showing cached data.", "error");
+        renderAll();
       }
-      renderAll();
-      if (syncQueue) syncQueue.flush();
-      if (!silent) showToast("Synced with disk store & MCP queue.", "success");
-    } catch (err) {
-      if (err?.status === 401) return;
-      if (!silent) showToast("Could not reach server; showing cached data.", "error");
-      renderAll();
-    }
+    })().finally(() => { syncInFlight = null; });
+    return syncInFlight;
   }
 
   function setView(view) {
@@ -379,7 +529,7 @@
   function renderSidebar() {
     const q = searchQuery.trim().toLowerCase();
     const totalChapters = allChapters().length;
-    el("chapter-count").textContent = String(totalChapters);
+    let visibleChapters = 0;
 
     const list = el("chapter-list");
     list.innerHTML = "";
@@ -392,6 +542,7 @@
           ? (sec.chapters || []).filter((c) => c.title.toLowerCase().includes(q) || sec.title.toLowerCase().includes(q))
           : (sec.chapters || []);
         if (q && chapters.length === 0) continue;
+        visibleChapters += chapters.length;
 
         const group = document.createElement("div");
         group.className = "section-group";
@@ -433,6 +584,7 @@
         list.appendChild(group);
       }
     }
+    el("chapter-count").textContent = q ? `${visibleChapters} / ${totalChapters}` : String(totalChapters);
 
     const proposals = book.proposals || [];
     const totalPending = proposals.filter((p) => p.status === "pending").length;
@@ -484,7 +636,7 @@
             <button class="btn btn-primary" id="empty-upload-btn" type="button">Upload PDF</button>
             <button class="btn btn-secondary" id="empty-new-btn" type="button">+ New Chapter</button>
           </div>
-          <p class="muted small" style="margin-top:8px">Connect any MCP client to <code>mcp_server.py</code> (23 tools for reading, proposal-only edits, PDF import, and Sarvam AI):</p>
+          <p class="muted small" style="margin-top:8px">Connect any MCP client to <code>mcp_server.py</code> (${escapeHtml((el("mcp-count")?.textContent || "29 MCP").replace(/MCP$/i, "tools"))} for reading, proposal-only edits, PDF import, and Sarvam AI):</p>
           <pre><code>{
   "mcpServers": {
     "recall": {
@@ -701,7 +853,7 @@
     el("timer-sessions").textContent = String(sessions.length);
     el("timer-sound-toggle").checked = Boolean(book.pomodoro?.settings?.soundEnabled ?? true);
     el("timer-start-btn").textContent = timerInterval ? "Pause" : "Start";
-    document.querySelectorAll(".mode-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.mode === timerMode));
+    document.querySelectorAll(".timer-modes .mode-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.mode === timerMode));
 
     const history = el("pomodoro-history");
     if (sessions.length === 0) {
@@ -763,7 +915,7 @@
         body: await blob.arrayBuffer()
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Transcription failed.");
+      if (!res.ok) { handleApiCodeError(data, res.status); throw new Error(data.error || "Transcription failed."); }
       const existing = el("note-input").value.trim();
       el("note-input").value = existing ? `${existing} ${data.transcript}` : data.transcript;
       showToast(`Transcribed via Sarvam Saaras (${data.language_code || "auto"}).`, "success");
@@ -941,21 +1093,126 @@
     el("menu-toggle").onclick = () => el("sidebar").classList.toggle("open");
     el("sync-store-btn").onclick = () => { if (syncQueue) syncQueue.flush(true); syncBook(false); };
     el("sync-queue-pill").onclick = () => { el("sync-queue-panel").hidden = !el("sync-queue-panel").hidden; };
+    if (el("auth-tab-login")) el("auth-tab-login").onclick = () => setAuthMode("login");
+    if (el("auth-tab-signup")) el("auth-tab-signup").onclick = () => setAuthMode("signup");
+    if (el("settings-btn")) el("settings-btn").onclick = () => openSettingsModal();
+    if (el("settings-close-btn")) el("settings-close-btn").onclick = () => { el("settings-overlay").hidden = true; };
+
+    if (el("settings-save-key-btn")) {
+      el("settings-save-key-btn").onclick = async () => {
+        const fb = el("settings-feedback");
+        const key = el("settings-api-key-input").value.trim();
+        if (!key) { fb.textContent = "Paste your Sarvam API key first."; fb.className = "auth-error"; fb.hidden = false; return; }
+        el("settings-save-key-btn").disabled = true;
+        try {
+          const meta = await apiPost("/api/settings/api-key", { api_key: key, verify: true });
+          el("settings-api-key-input").value = "";
+          fb.textContent = `Verified and encrypted (${meta.masked}).`;
+          fb.className = "auth-note";
+          fb.hidden = false;
+          await refreshSettingsModal();
+          await checkHealth();
+        } catch (err) {
+          fb.textContent = err.message;
+          fb.className = "auth-error";
+          fb.hidden = false;
+        } finally {
+          el("settings-save-key-btn").disabled = false;
+        }
+      };
+    }
+    if (el("settings-test-key-btn")) {
+      el("settings-test-key-btn").onclick = async () => {
+        const fb = el("settings-feedback");
+        try {
+          await apiPost("/api/settings/api-key/test", {});
+          fb.textContent = "Key works with Sarvam AI.";
+          fb.className = "auth-note";
+          fb.hidden = false;
+        } catch (err) {
+          fb.textContent = err.message;
+          fb.className = "auth-error";
+          fb.hidden = false;
+        }
+      };
+    }
+    if (el("settings-delete-key-btn")) {
+      el("settings-delete-key-btn").onclick = async () => {
+        if (!confirm("Delete your saved Sarvam API key?")) return;
+        await apiDelete("/api/settings/api-key");
+        await refreshSettingsModal();
+        await checkHealth();
+        const fb = el("settings-feedback");
+        fb.textContent = "Saved API key deleted.";
+        fb.className = "auth-note";
+        fb.hidden = false;
+      };
+    }
+    if (el("settings-create-token-btn")) {
+      el("settings-create-token-btn").onclick = async () => {
+        const label = el("settings-token-label").value.trim() || "MCP Token";
+        const created = await apiPost("/api/settings/tokens", { label });
+        el("settings-token-label").value = "";
+        const box = el("settings-token-created");
+        box.textContent = `Copy now (shown once): ${created.token} — MCP endpoint: ${window.location.origin}/api/mcp (Authorization: Bearer <token>)`;
+        box.hidden = false;
+        await refreshSettingsModal();
+      };
+    }
+    if (el("settings-export-btn")) {
+      el("settings-export-btn").onclick = async () => {
+        const data = await apiGet("/api/account/export");
+        downloadFile(`recall-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data, null, 2));
+      };
+    }
+    if (el("settings-delete-account-btn")) {
+      el("settings-delete-account-btn").onclick = async () => {
+        if (!confirm("Permanently delete your account and all saved chapters, notes, quizzes, and keys?")) return;
+        await apiDelete("/api/account");
+        if (db.clearCurrentUserData) await db.clearCurrentUserData();
+        window.location.reload();
+      };
+    }
+
     el("logout-btn").onclick = async () => {
       await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      const prevKey = prefsStorageKey(currentUser?.id);
+      if (multiUserMode && db.clearCurrentUserData) await db.clearCurrentUserData();
+      if (multiUserMode && currentUser?.id) {
+        try { localStorage.removeItem(prevKey); } catch {}
+      }
       csrfToken = null;
+      currentUser = null;
+      if (db.setUserScope) db.setUserScope(null);
+      prefs = loadPrefs(null);
+      populateLanguages();
+      resetSessionState();
+      setView("reader");
+      renderAll();
+      if (el("settings-btn")) el("settings-btn").hidden = true;
+      el("settings-overlay").hidden = true;
+      if (el("ai-caps-tag")) el("ai-caps-tag").hidden = true;
+      if (el("no-key-tag")) { el("no-key-tag").hidden = false; el("no-key-tag").textContent = "AI inactive · Add key in Settings"; }
       showAuthOverlay(true);
     };
     el("auth-form").onsubmit = async (e) => {
       e.preventDefault();
       const errBox = el("auth-error");
       errBox.hidden = true;
+      const endpoint = multiUserMode && authMode === "signup" ? "/api/auth/signup" : "/api/auth/login";
+      const payload = multiUserMode
+        ? {
+            email: el("auth-user-input").value.trim(),
+            password: el("auth-pass-input").value,
+            ...(authMode === "signup" ? { display_name: el("auth-name-input").value.trim() } : {})
+          }
+        : { username: el("auth-user-input").value.trim(), password: el("auth-pass-input").value };
       try {
-        const res = await fetch("/api/auth/login", {
+        const res = await fetch(endpoint, {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username: el("auth-user-input").value.trim(), password: el("auth-pass-input").value })
+          body: JSON.stringify(payload)
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -964,12 +1221,25 @@
           return;
         }
         csrfToken = data.csrf_token || null;
+        currentUser = data.user || null;
+        resetSessionState();
+        if (currentUser?.id && db.setUserScope) {
+          db.setUserScope(currentUser.id);
+          prefs = loadPrefs(currentUser.id);
+          populateLanguages();
+        }
         el("auth-pass-input").value = "";
         el("logout-btn").hidden = !authRequired;
+        if (el("settings-btn")) el("settings-btn").hidden = !multiUserMode;
         showAuthOverlay(false);
+        setView("reader");
+        if (syncQueue) await syncQueue.load();
         await checkHealth();
         await syncBook(true);
         if (syncQueue) syncQueue.flush(true);
+        if (multiUserMode && !data.api_key?.configured) {
+          openSettingsModal("Welcome! Add your personal Sarvam API key to enable AI features.", true);
+        }
       } catch {
         errBox.textContent = "Could not reach server.";
         errBox.hidden = false;
@@ -1031,7 +1301,7 @@
           body: await file.arrayBuffer()
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "Sarvam Doc AI failed.");
+        if (!res.ok) { handleApiCodeError(data, res.status); throw new Error(data.error || "Sarvam Doc AI failed."); }
         await syncBook();
         if (data.proposals?.length) {
           activePrId = data.proposals[0].id;
@@ -1102,6 +1372,7 @@
       try {
         await apiPost("/api/chapters/delete", { id: ch.id });
         delete chapterCache[ch.id];
+        activePrId = null;
         prefs.activeChapterId = null;
         savePrefs();
         await syncBook();
@@ -1190,6 +1461,10 @@
 
     async function runTranslateForView(ch) {
       if (!ch) return null;
+      if (prefs.language === "en-IN" && (!ch.detectedLanguage || ch.detectedLanguage.startsWith("English"))) {
+        showToast("Pick a target language (e.g. Hindi or Hinglish) before translating.", "");
+        return null;
+      }
       const btn = el("translate-view-btn");
       btn.disabled = true; btn.textContent = "Translating...";
       try {
@@ -1260,8 +1535,9 @@
       el("tts-prev-btn").disabled = ttsChunkIndex === 0;
       el("tts-next-btn").disabled = ttsChunkIndex >= ttsChunks.length - 1;
       const chunkText = ttsChunks[ttsChunkIndex];
+      const speaker = el("voice-select")?.value || prefs.speaker;
       const paceVal = Number(prefs.pace || 1.0);
-      const localKey = `tts::${ttsLanguage}::${prefs.speaker}::${paceVal}::${prefs.dictId || ""}::${chunkText.length}::${textDigest(chunkText)}`;
+      const localKey = `tts::${ttsLanguage}::${speaker}::${paceVal}::${prefs.dictId || ""}::${chunkText.length}::${textDigest(chunkText)}`;
       el("audio-label").textContent = `Synthesizing chunk ${ttsChunkIndex + 1}/${ttsChunks.length}...`;
       try {
         const audio = el("tts-audio");
@@ -1281,7 +1557,7 @@
         const data = await apiPost("/api/ai/tts", {
           text: chunkText,
           language: ttsLanguage,
-          speaker: prefs.speaker,
+          speaker,
           pace: paceVal,
           dict_id: prefs.dictId || ""
         });
@@ -1557,7 +1833,7 @@
       try { await queueMutation("Update timer sound", "/api/pomodoro/settings", { settings: { soundEnabled: e.target.checked } }); } catch {}
     };
 
-    document.querySelectorAll(".mode-btn").forEach((btn) => {
+    document.querySelectorAll(".timer-modes .mode-btn").forEach((btn) => {
       btn.onclick = () => { clearInterval(timerInterval); timerInterval = null; timerMode = btn.dataset.mode; timerRemaining = TIMER_PRESETS[timerMode]; renderTimer(); };
     });
 
@@ -1588,6 +1864,7 @@
     if (window.RecallExtensions) {
       window.RecallExtensions.init({
         el,
+        getPrefs: () => prefs,
         prefs,
         savePrefs,
         apiGet,
@@ -1595,6 +1872,7 @@
         authHeaders,
         activeChapterFull,
         getActivePrId: () => activePrId,
+        onApiError: handleApiCodeError,
         showToast,
         escapeHtml
       });
@@ -1602,24 +1880,31 @@
   }
 
   function registerServiceWorker() {
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").then((reg) => reg.update()).catch(() => {});
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register("/sw.js").then((reg) => reg.update()).catch((err) => {
+        console.warn("SW registration skipped:", err);
+      });
     }
   }
 
   async function boot() {
     populateLanguages();
     wireEvents();
-    await db.migrateFromLocalStorage();
-    const cachedBook = await db.getBook();
-    if (cachedBook && typeof cachedBook === "object") {
-      book = cachedBook;
-      const meta = activeChapterMeta();
-      if (meta) {
-        const cachedCh = await db.getChapter(meta.id);
-        if (cachedCh) {
-          chapterCache[meta.id] = cachedCh;
-          await hydrateAiCacheForChapter(cachedCh);
+    const authed = await checkAuthSession();
+    if (!multiUserMode) {
+      await db.migrateFromLocalStorage();
+    }
+    if (authed) {
+      const cachedBook = await db.getBook();
+      if (cachedBook && typeof cachedBook === "object") {
+        book = cachedBook;
+        const meta = activeChapterMeta();
+        if (meta) {
+          const cachedCh = await db.getChapter(meta.id);
+          if (cachedCh) {
+            chapterCache[meta.id] = cachedCh;
+            await hydrateAiCacheForChapter(cachedCh);
+          }
         }
       }
     }
@@ -1633,7 +1918,6 @@
     await syncQueue.load();
     renderAll();
     registerServiceWorker();
-    const authed = await checkAuthSession();
     if (authed) {
       await checkHealth();
       await syncBook(true);

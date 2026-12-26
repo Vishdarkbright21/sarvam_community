@@ -48,6 +48,26 @@ test("markdown renders aligned tables, task lists, nested lists, and code fences
   assert.match(html, /नमस्ते/);
 });
 
+test("blank-line-separated ordered list stays in a single ol", () => {
+  const sample = [
+    "1. CDN Basics",
+    "",
+    "2. CDN Architecture & Components",
+    "",
+    "3. Caching Strategies",
+    "",
+    "Following paragraph.",
+  ].join("\n");
+  const { html } = md.renderMarkdownWithToc(sample);
+  const olOpens = html.match(/<ol>/g) || [];
+  const olCloses = html.match(/<\/ol>/g) || [];
+  assert.equal(olOpens.length, 1);
+  assert.equal(olCloses.length, 1);
+  assert.match(html, /<li>CDN Basics<\/li>/);
+  assert.match(html, /<li>CDN Architecture &amp; Components<\/li>/);
+  assert.match(html, /<\/ol>\n<p>Following paragraph\.<\/p>/);
+});
+
 test("highlightText escapes html before marking ranges", () => {
   const out = md.highlightText("<b>recall</b> ok", [[3, 9]]);
   assert.equal(out, "&lt;b&gt;<mark>recall</mark>&lt;/b&gt; ok");

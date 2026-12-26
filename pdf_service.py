@@ -7,9 +7,12 @@ from pypdf import PdfReader
 MAX_PDF_BYTES = 15 * 1024 * 1024
 MAX_PAGES = 120
 HEADING_RE = re.compile(
-    r"^(?:chapter\s+\d+[\s:.\-]*.*|\d+(?:\.\d+)*[.)]\s+[A-Z].{2,70}|section\s+\d+[\s:.\-]*.*)$",
+    r"^(?:chapter\s+\d+[\s:.\-]*.*|\d+\.\d+(?:\.\d+)*\s+[A-Z].{2,70}|section\s+\d+[\s:.\-]*.*)$",
     re.IGNORECASE,
 )
+NUMBERED_HEADING_RE = re.compile(r"^\d+[.)]\s+[A-Z][^.?!,;]{2,65}$")
+TRAILING_CONTINUATION_RE = re.compile(r"(?:,|\band|\bor|\bthe|\bof|\bto|\ba|\ban|\bin|\bwith|\bfor|\bis|\bare)$", re.IGNORECASE)
+LIST_ITEM_RE = re.compile(r"^(?:[-*+•]|\d+[.)])\s+")
 
 
 class ChapterDraft(BaseModel):
@@ -18,11 +21,36 @@ class ChapterDraft(BaseModel):
     source_pages: str
 
 
+def _reflow_lines(text: str) -> str:
+    lines = text.splitlines()
+    out: List[str] = []
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        if (
+            out
+            and out[-1] != ""
+            and not LIST_ITEM_RE.match(line)
+            and not LIST_ITEM_RE.match(out[-1])
+            and not HEADING_RE.match(line)
+            and not HEADING_RE.match(out[-1])
+            and not out[-1].endswith((".", "!", "?", ":", ";"))
+            and (line[0].islower() or TRAILING_CONTINUATION_RE.search(out[-1]))
+        ):
+            out[-1] = f"{out[-1]} {line}"
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def _clean_text(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
+    return _reflow_lines(text).strip()
 
 
 def _detect_heading(page_text: str) -> str | None:
@@ -31,6 +59,8 @@ def _detect_heading(page_text: str) -> str | None:
         if not candidate or len(candidate) > 85:
             continue
         if HEADING_RE.match(candidate):
+            return candidate
+        if NUMBERED_HEADING_RE.match(candidate) and not TRAILING_CONTINUATION_RE.search(candidate) and "(" not in candidate:
             return candidate
         if candidate.isupper() and 4 <= len(candidate) <= 60 and any(c.isalpha() for c in candidate):
             return candidate.title()

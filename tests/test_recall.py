@@ -6,7 +6,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -21,7 +22,8 @@ import recall_store as store
 from diff_utils import compute_line_diff
 from document_ai_service import split_markdown_into_chapters
 from pdf_service import extract_chapters_from_pdf
-from sarvam_service import QuizPayload, chunk_text, extract_json_object, truncate_for_tts
+import sarvam_service
+from sarvam_service import QuizPayload, chunk_text, extract_json_object, translate_chapter, truncate_for_tts
 from server import run_server
 
 DIRECT_OPENER = build_opener(ProxyHandler({}))
@@ -114,6 +116,36 @@ class TestSarvamParsing(unittest.TestCase):
         chunks = chunk_text(long_doc, limit=220, strip_markdown=False)
         self.assertGreater(len(chunks), 3)
         self.assertTrue(all(len(c) <= 220 for c in chunks))
+
+    def test_translate_unescapes_html_entities_and_rejects_same_language(self):
+        fake_client = MagicMock()
+        fake_client.text.translate.return_value = SimpleNamespace(
+            translated_text="6. CDN Security &amp; Challenges",
+            source_language_code="en-IN",
+        )
+        with (
+            patch.object(sarvam_service, "_make_client", return_value=fake_client),
+            patch.object(sarvam_service.ai_cache, "get_json", return_value=None),
+            patch.object(sarvam_service.ai_cache, "set_json"),
+        ):
+            res = translate_chapter(
+                "CDN",
+                "6. CDN Security & Challenges",
+                target_language="hi-IN",
+                source_language="en-IN",
+            )
+        self.assertEqual(res["proposed_content"], "6. CDN Security & Challenges")
+
+        with (
+            patch.object(sarvam_service.ai_cache, "get_json", return_value=None),
+            self.assertRaises(ValueError),
+        ):
+            translate_chapter(
+                "CDN",
+                "6. CDN Security & Challenges",
+                target_language="en-IN",
+                source_language="en-IN",
+            )
 
 
 class TestRecallStoreAndMcp(unittest.TestCase):

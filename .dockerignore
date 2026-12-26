@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.git/
+cache/
+tests/
+*.db
+*.db-wal
+*.db-shm
