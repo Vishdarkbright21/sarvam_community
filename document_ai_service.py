@@ -1,6 +1,7 @@
 import io
 import re
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any, Dict, List
 
 from sarvamai import SarvamAI
 
+import ai_cache
 from env_config import get_api_key
 from pdf_service import MAX_PDF_BYTES
 from sarvam_service import SUPPORTED_LANGUAGES
@@ -15,6 +17,7 @@ from sarvam_service import SUPPORTED_LANGUAGES
 TERMINAL_STATUSES = {"completed", "partially_completed", "failed", "rejected"}
 VALID_CONTENT_TYPES = {"printed", "handwritten", "mixed"}
 SPLIT_HEADING_RE = re.compile(r"^#{1,2}\s+(.+)$", re.MULTILINE)
+MAX_ZIP_DOWNLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_EXTRACT_BYTES = 20 * 1024 * 1024
 
 
@@ -47,6 +50,25 @@ def split_markdown_into_chapters(markdown: str, filename: str = "document.pdf", 
     return chapters or [{"title": base, "content": text, "source_pages": "Sarvam Doc AI"}]
 
 
+def _download_bounded(url: str, headers: Dict[str, str], max_bytes: int = MAX_ZIP_DOWNLOAD_BYTES) -> bytes:
+    parsed = urllib.parse.urlparse(url or "")
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise RuntimeError("Refusing to download Document AI output from a non-HTTPS URL.")
+    req = urllib.request.Request(url, headers=headers or {})
+    chunks: List[bytes] = []
+    total = 0
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        while True:
+            block = resp.read(65536)
+            if not block:
+                break
+            total += len(block)
+            if total > max_bytes:
+                raise RuntimeError("Sarvam Doc AI download exceeded maximum allowed size.")
+            chunks.append(block)
+    return b"".join(chunks)
+
+
 def parse_pdf_with_doc_ai(
     pdf_bytes: bytes,
     filename: str = "document.pdf",
@@ -54,15 +76,28 @@ def parse_pdf_with_doc_ai(
     content_type: str = "printed",
     poll_interval: float = 2.0,
     timeout_sec: float = 120.0,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     if not pdf_bytes:
         raise ValueError("Uploaded PDF is empty.")
     if len(pdf_bytes) > MAX_PDF_BYTES:
         raise ValueError("PDF exceeds the 15 MB limit.")
+    if not pdf_bytes[:1024].lstrip().startswith(b"%PDF-"):
+        raise ValueError("Uploaded file is not a valid PDF (missing %PDF- header).")
 
     lang_info = SUPPORTED_LANGUAGES.get(language, SUPPORTED_LANGUAGES["en-IN"])
     lang_code = lang_info["tts_code"]
     safe_content_type = content_type if content_type in VALID_CONTENT_TYPES else "printed"
+    cache_key = ai_cache.make_cache_key(
+        "doc-ai/parse",
+        "sarvam-doc-ai",
+        ai_cache.sha256_bytes(pdf_bytes),
+        {"language": lang_code, "content_type": safe_content_type},
+    )
+    if not force_refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "cached": True, "cache_key": cache_key[:12]}
 
     safe_name = Path(filename or "document.pdf").name or "document.pdf"
     client = SarvamAI(api_subscription_key=get_api_key())
@@ -87,9 +122,7 @@ def parse_pdf_with_doc_ai(
         raise RuntimeError(f"Sarvam Doc AI job {state}" + (f": {detail}" if detail else "."))
 
     dl = client.doc_ai.get_download_url(job_id=job.job_id)
-    req = urllib.request.Request(dl.url, headers=dl.headers or {})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        zip_data = resp.read()
+    zip_data = _download_bounded(dl.url, dl.headers or {})
 
     md_parts: List[str] = []
     total_extracted = 0
@@ -109,7 +142,7 @@ def parse_pdf_with_doc_ai(
         raise RuntimeError("Sarvam Doc AI returned no Markdown content.")
 
     chapters = split_markdown_into_chapters(full_markdown, filename=filename)
-    return {
+    result = {
         "job_id": job.job_id,
         "status": status_resp.status,
         "language_code": lang_code,
@@ -118,3 +151,5 @@ def parse_pdf_with_doc_ai(
         "chapters": chapters,
         "chapter_count": len(chapters),
     }
+    ai_cache.set_json(cache_key, "doc-ai/parse", "sarvam-doc-ai", result, ttl_sec=30 * 24 * 3600)
+    return {**result, "cached": False, "cache_key": cache_key[:12]}

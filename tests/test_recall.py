@@ -168,7 +168,7 @@ class TestRecallStoreAndMcp(unittest.TestCase):
             self.assertEqual(init["result"]["serverInfo"]["name"], "recall")
 
             tools = mcp_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-            self.assertEqual(len(tools["result"]["tools"]), 23)
+            self.assertEqual(len(tools["result"]["tools"]), 29)
 
             env_refusal = mcp_server.handle_message({
                 "jsonrpc": "2.0",
@@ -226,8 +226,8 @@ class TestHttpServer(unittest.TestCase):
             data = json.loads(raw)
         self.assertTrue(data["ok"])
         self.assertEqual(data["model"], "sarvam-105b")
-        self.assertEqual(data["mcp_tools"], 23)
-        self.assertEqual(len(data["products"]), 6)
+        self.assertEqual(data["mcp_tools"], 29)
+        self.assertEqual(len(data["products"]), 12)
         self.assertGreaterEqual(len(data["voices"]), 10)
         self.assertEqual(len(data["translate_styles"]), 3)
         self.assertNotIn("sk_", raw)

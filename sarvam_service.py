@@ -5,18 +5,79 @@ from typing import Any, Dict, List
 from pydantic import BaseModel, Field, field_validator
 from sarvamai import SarvamAI
 
+import ai_cache
 from diff_utils import compute_line_diff
 from env_config import get_api_key
 
 MODEL_NAME = "sarvam-105b"
+CONVERSATIONS_MODEL = "sarvam-105b-conversations"
+PRISM_MODEL = "sarvam-prism"
 TTS_MODEL = "bulbul:v4-flash"
 TRANSLATE_MODEL = "sarvam-translate:v1"
 MAYURA_MODEL = "mayura:v1"
 STT_MODEL = "saaras:v3"
+DICTATE_MODEL = "dictate-v1"
 MAX_CHAPTER_CHARS = 16000
 MAX_TTS_CHARS = 950
 MAX_TRANSLATE_CHUNKS = 10
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+
+TOKEN_FACTORY_MODELS: List[Dict[str, str]] = [
+    {"id": "sarvam-105b", "label": "Sarvam 105B (Default)", "provider": "Sarvam", "tier": "core"},
+    {"id": "sarvam-105b-conversations", "label": "Sarvam 105B Conversations", "provider": "Sarvam", "tier": "core"},
+    {"id": "gemma4", "label": "Gemma 4 (Token Factory)", "provider": "Token Factory", "tier": "fast"},
+    {"id": "glm5.3-flash", "label": "GLM 5.3 Flash (Token Factory)", "provider": "Token Factory", "tier": "fast"},
+    {"id": "glm5.3", "label": "GLM 5.3 (Token Factory)", "provider": "Token Factory", "tier": "flagship"},
+    {"id": "deepseekv4.1-flash-1017", "label": "DeepSeek V4.1 Flash (Token Factory)", "provider": "Token Factory", "tier": "fast"},
+    {"id": "deepseekv4-pro", "label": "DeepSeek V4 Pro (Token Factory)", "provider": "Token Factory", "tier": "reasoning"},
+    {"id": "qwen38-27b", "label": "Qwen 3.8 27B (Token Factory)", "provider": "Token Factory", "tier": "balanced"},
+    {"id": "kimi-k3.1-pro", "label": "Kimi K3.1 Pro (Token Factory)", "provider": "Token Factory", "tier": "flagship"},
+]
+VALID_CHAT_MODELS = {m["id"] for m in TOKEN_FACTORY_MODELS}
+NON_CHAT_MODELS = {"sarvam-prism", "embeddinggemma-2", "clef"}
+
+
+def resolve_chat_model(model: str | None) -> str:
+    candidate = (model or "").strip()
+    if candidate in VALID_CHAT_MODELS:
+        return candidate
+    if candidate and candidate not in NON_CHAT_MODELS and re.fullmatch(r"[A-Za-z0-9._:-]{2,64}", candidate):
+        return candidate
+    return MODEL_NAME
+
+
+def list_token_factory_models(*, refresh: bool = False) -> Dict[str, Any]:
+    cache_key = ai_cache.make_cache_key("models", "token-factory-v2", "catalog")
+    if not refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "cached": True}
+    curated_by_id = {m["id"]: dict(m) for m in TOKEN_FACTORY_MODELS}
+    discovered: List[str] = []
+    source = "curated"
+    try:
+        client = _make_client()
+        resp = client.chat_completion.list_models_v2()
+        for item in getattr(resp, "data", []) or []:
+            mid = str(getattr(item, "id", "") or "").strip()
+            if mid:
+                discovered.append(mid)
+                if mid not in curated_by_id and mid not in NON_CHAT_MODELS:
+                    curated_by_id[mid] = {"id": mid, "label": f"{mid} (Token Factory)", "provider": "Token Factory", "tier": "live"}
+        if discovered:
+            source = "live"
+    except Exception:
+        pass
+    models = list(curated_by_id.values())
+    result = {
+        "models": models,
+        "all_model_ids": discovered or [m["id"] for m in models],
+        "prism_available": PRISM_MODEL in discovered if discovered else True,
+        "source": source,
+    }
+    if source == "live":
+        ai_cache.set_json(cache_key, "models", "token-factory-v2", result, ttl_sec=3600)
+    return {**result, "cached": False}
 
 TTS_VOICES: List[Dict[str, str]] = [
     {"id": "ritu_hi_edtech", "label": "Ritu — Hindi Tutor", "lang": "hi-IN"},
@@ -178,26 +239,39 @@ def _make_client() -> SarvamAI:
     return SarvamAI(api_subscription_key=get_api_key())
 
 
-def _chat(system_prompt: str, user_prompt: str, *, json_mode: bool = False, temperature: float = 0.4, max_tokens: int = 2048, reasoning_effort: str = "low") -> str:
+def _chat(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    model: str | None = None,
+    json_mode: bool = False,
+    temperature: float = 0.4,
+    max_tokens: int = 2048,
+    reasoning_effort: str = "low",
+) -> str:
+    chosen_model = resolve_chat_model(model)
     client = _make_client()
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    use_v2 = chosen_model not in (MODEL_NAME, CONVERSATIONS_MODEL)
     kwargs: Dict[str, Any] = {
-        "model": MODEL_NAME,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
+        "model": chosen_model,
+        "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
-        "reasoning_effort": reasoning_effort,
     }
+    if not use_v2 and chosen_model == MODEL_NAME:
+        kwargs["reasoning_effort"] = reasoning_effort
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
-    response = client.chat.completions(**kwargs)
+    response = client.chat.completions_v2(**kwargs) if use_v2 else client.chat.completions(**kwargs)
     choice = response.choices[0]
-    if not choice.message.content and choice.finish_reason == "length":
+    if not choice.message.content and choice.finish_reason == "length" and not use_v2:
         fallback_kwargs = {
-            "model": "sarvam-105b-conversations",
-            "messages": kwargs["messages"],
+            "model": CONVERSATIONS_MODEL,
+            "messages": messages,
             "temperature": temperature,
             "max_tokens": min(max_tokens, 4096),
         }
@@ -211,9 +285,29 @@ def _chat(system_prompt: str, user_prompt: str, *, json_mode: bool = False, temp
     return choice.message.content
 
 
-def generate_quiz(title: str, content: str, num_questions: int = 5, language: str = "en-IN") -> Dict[str, Any]:
+def generate_quiz(
+    title: str,
+    content: str,
+    num_questions: int = 5,
+    language: str = "en-IN",
+    *,
+    model: str | None = None,
+    use_cache: bool = True,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
     count = max(1, min(int(num_questions), 10))
+    chosen_model = resolve_chat_model(model)
     lang = SUPPORTED_LANGUAGES.get(language, SUPPORTED_LANGUAGES["en-IN"])
+    cache_key = ai_cache.make_cache_key(
+        "quiz",
+        chosen_model,
+        ai_cache.sha256_text(content),
+        {"title": title, "num_questions": count, "language": language},
+    )
+    if use_cache and not force_refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "model": chosen_model, "cached": True, "cache_key": cache_key[:12]}
     system_prompt = (
         "You are Recall, an accurate study quiz generator. "
         "Create multiple-choice questions strictly grounded in the provided chapter text. "
@@ -228,16 +322,20 @@ def generate_quiz(title: str, content: str, num_questions: int = 5, language: st
         f"Chapter content:\n{_truncate_for_prompt(content)}"
     )
     for attempt in range(2):
-        raw = _chat(system_prompt, user_prompt, json_mode=True, temperature=0.3 if attempt == 0 else 0.1, max_tokens=5000, reasoning_effort="low")
+        raw = _chat(system_prompt, user_prompt, model=chosen_model, json_mode=True, temperature=0.3 if attempt == 0 else 0.1, max_tokens=5000, reasoning_effort="low")
         try:
             payload = QuizPayload.model_validate(extract_json_object(raw))
-            return payload.model_dump()
+            result = {**payload.model_dump(), "model": chosen_model}
+            if use_cache:
+                ai_cache.set_json(cache_key, "quiz", chosen_model, result, ttl_sec=7 * 24 * 3600)
+            return {**result, "cached": False, "cache_key": cache_key[:12]}
         except Exception:
             if attempt == 1:
                 raise
 
 
-def propose_chapter_edit(title: str, content: str, instruction: str) -> Dict[str, Any]:
+def propose_chapter_edit(title: str, content: str, instruction: str, *, model: str | None = None) -> Dict[str, Any]:
+    chosen_model = resolve_chat_model(model)
     clean_instruction = instruction.strip() or "Improve clarity, fix structure with clean Markdown headings, and add one concise memory takeaway at the end without removing core facts."
     system_prompt = (
         "You are Recall, a careful study-notes editor working in pull-request mode. "
@@ -251,7 +349,7 @@ def propose_chapter_edit(title: str, content: str, instruction: str) -> Dict[str
         f"Chapter title: {title}\n\n"
         f"Original chapter:\n{_truncate_for_prompt(content)}"
     )
-    raw = _chat(system_prompt, user_prompt, json_mode=True, temperature=0.35, max_tokens=6500, reasoning_effort="low")
+    raw = _chat(system_prompt, user_prompt, model=chosen_model, json_mode=True, temperature=0.35, max_tokens=6500, reasoning_effort="low")
     payload = EditProposalPayload.model_validate(extract_json_object(raw))
     proposed = payload.proposed_content.strip()
     diff = compute_line_diff(content, proposed)
@@ -262,12 +360,25 @@ def propose_chapter_edit(title: str, content: str, instruction: str) -> Dict[str
         "proposed_content": proposed,
         "base_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
         "diff": diff,
+        "model": chosen_model,
     }
 
 
-def explain_chapter(title: str, content: str, language: str = "en-IN", focus: str = "") -> Dict[str, Any]:
+def explain_chapter(title: str, content: str, language: str = "en-IN", focus: str = "", *, model: str | None = None, force_refresh: bool = False) -> Dict[str, Any]:
+    chosen_model = resolve_chat_model(model)
     lang = SUPPORTED_LANGUAGES.get(language, SUPPORTED_LANGUAGES["en-IN"])
-    focus_clause = f"\nLearner focus question: {focus.strip()}" if focus.strip() else ""
+    clean_focus = focus.strip()
+    cache_key = ai_cache.make_cache_key(
+        "explain",
+        chosen_model,
+        ai_cache.sha256_text(content),
+        {"title": title, "language": language, "focus": clean_focus},
+    )
+    if not force_refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "cached": True, "cache_key": cache_key[:12]}
+    focus_clause = f"\nLearner focus question: {clean_focus}" if clean_focus else ""
     system_prompt = (
         "You are Recall, a patient tutor explaining study notes clearly in the learner's chosen language. "
         "Structure your response with: 1) Simple overview, 2) Key ideas as concise bullets, "
@@ -279,20 +390,43 @@ def explain_chapter(title: str, content: str, language: str = "en-IN", focus: st
         f"Chapter title: {title}{focus_clause}\n\n"
         f"Chapter content:\n{_truncate_for_prompt(content)}"
     )
-    explanation = _chat(system_prompt, user_prompt, json_mode=False, temperature=0.5, max_tokens=4500, reasoning_effort="low")
-    return {
+    explanation = _chat(system_prompt, user_prompt, model=chosen_model, json_mode=False, temperature=0.5, max_tokens=4500, reasoning_effort="low")
+    result = {
         "language": language,
         "language_label": lang["label"],
         "explanation": explanation.strip(),
+        "model": chosen_model,
     }
+    ai_cache.set_json(cache_key, "explain", chosen_model, result, ttl_sec=14 * 24 * 3600)
+    return {**result, "cached": False, "cache_key": cache_key[:12]}
 
 
-def synthesize_speech(text: str, language: str = "en-IN", speaker: str | None = None, pace: float = 1.0) -> Dict[str, Any]:
+def synthesize_speech(
+    text: str,
+    language: str = "en-IN",
+    speaker: str | None = None,
+    pace: float = 1.0,
+    *,
+    dict_id: str | None = None,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
     lang = SUPPORTED_LANGUAGES.get(language, SUPPORTED_LANGUAGES["en-IN"])
     spoken_text = truncate_for_tts(text)
     if not spoken_text:
         raise ValueError("No text available to read aloud.")
     safe_pace = max(0.5, min(float(pace or 1.0), 2.0))
+    safe_speaker = speaker if speaker in VALID_SPEAKERS else "default"
+    clean_dict_id = (dict_id or "").strip() or None
+    cache_key = ai_cache.make_cache_key(
+        "tts",
+        TTS_MODEL,
+        ai_cache.sha256_text(spoken_text),
+        {"language_code": lang["tts_code"], "speaker": safe_speaker, "pace": round(safe_pace, 2), "dict_id": clean_dict_id or ""},
+    )
+    if not force_refresh:
+        cached = ai_cache.get_tts(cache_key)
+        if cached:
+            return {**cached, "cached": True, "cache_key": cache_key[:12]}
     kwargs: Dict[str, Any] = {
         "text": spoken_text,
         "language_code": lang["tts_code"],
@@ -303,18 +437,23 @@ def synthesize_speech(text: str, language: str = "en-IN", speaker: str | None = 
     }
     if speaker and speaker in VALID_SPEAKERS:
         kwargs["speaker"] = speaker
+    if clean_dict_id:
+        kwargs["dict_id"] = clean_dict_id
     client = _make_client()
     response = client.text_to_speech.convert(**kwargs)
     if not response.audios:
         raise RuntimeError("Sarvam TTS returned no audio.")
-    return {
+    result = {
         "audio_base64": response.audios[0],
         "mime_type": "audio/wav",
         "language_code": lang["tts_code"],
-        "speaker": speaker if speaker in VALID_SPEAKERS else "default",
+        "speaker": safe_speaker,
         "pace": safe_pace,
+        "dict_id": clean_dict_id,
         "truncated": len(re.sub(r"\s+", " ", text.strip())) > len(spoken_text),
     }
+    ai_cache.set_tts(cache_key, TTS_MODEL, result, ttl_sec=30 * 24 * 3600)
+    return {**result, "cached": False, "cache_key": cache_key[:12]}
 
 
 def _resolve_indian_code(language: str) -> str:
@@ -328,12 +467,32 @@ def translate_chapter(
     target_language: str = "hi-IN",
     source_language: str = "auto",
     style: str = "formal",
+    *,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
+    raw = content.strip()
+    if not raw:
+        raise ValueError("Chapter content is required.")
     if target_language == "hinglish":
         target_code = "hi-IN"
         style = "code-mixed"
     else:
         target_code = _resolve_indian_code(target_language)
+    style_key = style if style in TRANSLATE_STYLES else "formal"
+    cfg = TRANSLATE_STYLES[style_key]
+    model_used = cfg["model"]
+    mode_used = cfg["mode"]
+    cache_key = ai_cache.make_cache_key(
+        "translate",
+        model_used,
+        ai_cache.sha256_text(content),
+        {"target_language": target_language, "source_language": source_language, "style": style_key, "mode": mode_used},
+    )
+    if not force_refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "cached": True, "cache_key": cache_key[:12]}
+
     if source_language in ("", "auto", "hinglish"):
         detected = identify_text_language(content[:400])
         detected_code = detected["language_code"]
@@ -343,14 +502,6 @@ def translate_chapter(
     if source_code == target_code:
         source_code = "en-IN" if target_code != "en-IN" else "hi-IN"
 
-    raw = content.strip()
-    if not raw:
-        raise ValueError("Chapter content is required.")
-
-    style_key = style if style in TRANSLATE_STYLES else "formal"
-    cfg = TRANSLATE_STYLES[style_key]
-    model_used = cfg["model"]
-    mode_used = cfg["mode"]
     # mayura:v1 only supports hi-IN, bn-IN, gu-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN
     chunks = chunk_text(raw, limit=cfg["chunk_chars"], strip_markdown=False)
     truncated = len(chunks) > MAX_TRANSLATE_CHUNKS
@@ -379,7 +530,7 @@ def translate_chapter(
 
     target_label = SUPPORTED_LANGUAGES.get(target_language, SUPPORTED_LANGUAGES.get(target_code, SUPPORTED_LANGUAGES["hi-IN"]))["label"]
     diff = compute_line_diff(content, translated)
-    return {
+    result = {
         "summary": f"Translate '{title[:36]}' → {target_label} ({cfg['label']})",
         "rationale": f"Translated via {model_used} ({mode_used}) into {target_label}.",
         "source_language_code": actual_source,
@@ -395,6 +546,8 @@ def translate_chapter(
         "chunks_translated": len(chunks),
         "diff": diff,
     }
+    ai_cache.set_json(cache_key, "translate", model_used, result, ttl_sec=30 * 24 * 3600)
+    return {**result, "cached": False, "cache_key": cache_key[:12]}
 
 
 def grade_spoken_answer(
@@ -403,10 +556,13 @@ def grade_spoken_answer(
     question: str,
     spoken_answer: str,
     language: str = "en-IN",
+    *,
+    model: str | None = None,
 ) -> Dict[str, Any]:
     clean_answer = (spoken_answer or "").strip()
     if not clean_answer:
         raise ValueError("Spoken or typed answer is required.")
+    chosen_model = resolve_chat_model(model)
     clean_question = (question or "").strip() or f"Explain the key concepts of '{chapter_title}' in your own words."
     lang = SUPPORTED_LANGUAGES.get(language, SUPPORTED_LANGUAGES["en-IN"])
     system_prompt = (
@@ -427,57 +583,100 @@ def grade_spoken_answer(
         f"Student answer: {clean_answer}\n\n"
         f"Chapter reference:\n{_truncate_for_prompt(chapter_content)}"
     )
-    raw = _chat(system_prompt, user_prompt, json_mode=True, temperature=0.2, max_tokens=4000, reasoning_effort="low")
+    raw = _chat(system_prompt, user_prompt, model=chosen_model, json_mode=True, temperature=0.2, max_tokens=4000, reasoning_effort="low")
     payload = SpokenGradePayload.model_validate(extract_json_object(raw))
     return {
         **payload.model_dump(),
         "question": clean_question,
         "student_answer": clean_answer,
         "language_label": lang["label"],
+        "model": chosen_model,
     }
 
 
-def identify_text_language(text: str) -> Dict[str, Any]:
+def identify_text_language(text: str, *, force_refresh: bool = False) -> Dict[str, Any]:
     sample = text.strip()[:600]
     if not sample:
         raise ValueError("Text is required for language detection.")
+    cache_key = ai_cache.make_cache_key("identify", "sarvam-lid", ai_cache.sha256_text(sample))
+    if not force_refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "cached": True, "cache_key": cache_key[:12]}
     client = _make_client()
     response = client.text.identify_language(input=sample)
     code = response.language_code or "en-IN"
     label = SUPPORTED_LANGUAGES.get(code, {}).get("label", code)
-    return {
+    result = {
         "language_code": code,
         "language_label": label,
         "script_code": response.script_code or "",
     }
+    ai_cache.set_json(cache_key, "identify", "sarvam-lid", result, ttl_sec=30 * 24 * 3600)
+    return {**result, "cached": False, "cache_key": cache_key[:12]}
 
 
-def transliterate_text(text: str, source_language: str = "hi-IN", target_language: str = "en-IN") -> Dict[str, Any]:
+def transliterate_text(
+    text: str,
+    source_language: str = "hi-IN",
+    target_language: str = "en-IN",
+    *,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
     sample = text.strip()[:1000]
     if not sample:
         raise ValueError("Text is required for transliteration.")
     src_code = "auto" if source_language == "auto" else _resolve_indian_code(source_language)
     tgt_code = _resolve_indian_code(target_language)
+    cache_key = ai_cache.make_cache_key(
+        "transliterate",
+        "sarvam-transliterate",
+        ai_cache.sha256_text(sample),
+        {"source_language": src_code, "target_language": tgt_code},
+    )
+    if not force_refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "cached": True, "cache_key": cache_key[:12]}
     client = _make_client()
     response = client.text.transliterate(
         input=sample,
         source_language_code=src_code,
         target_language_code=tgt_code,
     )
-    return {
+    result = {
         "transliterated_text": response.transliterated_text,
         "source_language_code": response.source_language_code,
         "target_language_code": tgt_code,
     }
+    ai_cache.set_json(cache_key, "transliterate", "sarvam-transliterate", result, ttl_sec=30 * 24 * 3600)
+    return {**result, "cached": False, "cache_key": cache_key[:12]}
 
 
-def transcribe_audio(audio_bytes: bytes, filename: str = "note.webm", language: str = "unknown", mode: str = "transcribe") -> Dict[str, Any]:
+def transcribe_audio(
+    audio_bytes: bytes,
+    filename: str = "note.webm",
+    language: str = "unknown",
+    mode: str = "transcribe",
+    *,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
     if not audio_bytes:
         raise ValueError("Audio file is empty.")
     if len(audio_bytes) > MAX_AUDIO_BYTES:
         raise ValueError("Audio exceeds the 10 MB limit.")
     lang_code = "unknown" if language in ("", "unknown", "auto", "hinglish") else _resolve_indian_code(language)
     safe_mode = mode if mode in ("transcribe", "translate", "codemix", "translit") else "transcribe"
+    cache_key = ai_cache.make_cache_key(
+        "stt",
+        STT_MODEL,
+        ai_cache.sha256_bytes(audio_bytes),
+        {"language": lang_code, "mode": safe_mode},
+    )
+    if not force_refresh:
+        cached = ai_cache.get_json(cache_key)
+        if cached:
+            return {**cached, "cached": True, "cache_key": cache_key[:12]}
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "webm"
     mime_map = {
         "wav": "audio/wav",
@@ -500,9 +699,11 @@ def transcribe_audio(audio_bytes: bytes, filename: str = "note.webm", language: 
     transcript = (response.transcript or "").strip()
     if not transcript:
         raise RuntimeError("No speech detected in the recording.")
-    return {
+    result = {
         "transcript": transcript,
         "language_code": response.language_code,
         "language_probability": response.language_probability,
         "model": STT_MODEL,
     }
+    ai_cache.set_json(cache_key, "stt", STT_MODEL, result, ttl_sec=7 * 24 * 3600)
+    return {**result, "cached": False, "cache_key": cache_key[:12]}

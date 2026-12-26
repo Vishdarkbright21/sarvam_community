@@ -1,7 +1,9 @@
 (() => {
-  const CACHE_KEY = "recall_disk_cache_v2";
   const PREFS_KEY = "recall_prefs_v2";
   const THEMES = ["light", "sepia", "dark"];
+  const md = window.RecallMarkdown;
+  const db = window.RecallDB;
+  const syncLib = window.RecallSync;
   const DEFAULT_LANGUAGES = [
     { code: "en-IN", label: "English" },
     { code: "hi-IN", label: "Hindi (हिन्दी)" },
@@ -19,46 +21,30 @@
   const TIMER_PRESETS = { focus: 25 * 60, short: 5 * 60, long: 15 * 60 };
 
   function loadPrefs() {
+    const defaults = {
+      theme: "light",
+      language: "en-IN",
+      activeChapterId: null,
+      collapsedSections: {},
+      readerMode: "original",
+      translateStyle: "code-mixed",
+      speaker: "ritu_hi_edtech",
+      pace: "1.0",
+      model: "sarvam-105b",
+      dictId: ""
+    };
     try {
-      return {
-        theme: "light",
-        language: "en-IN",
-        activeChapterId: null,
-        collapsedSections: {},
-        explanations: {},
-        translations: {},
-        readerMode: "original",
-        translateStyle: "code-mixed",
-        speaker: "ritu_hi_edtech",
-        pace: "1.0",
-        ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}")
-      };
+      const parsed = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+      delete parsed.translations;
+      delete parsed.explanations;
+      return { ...defaults, ...parsed };
     } catch {
-      return {
-        theme: "light",
-        language: "en-IN",
-        activeChapterId: null,
-        collapsedSections: {},
-        explanations: {},
-        translations: {},
-        readerMode: "original",
-        translateStyle: "code-mixed",
-        speaker: "ritu_hi_edtech",
-        pace: "1.0"
-      };
-    }
-  }
-
-  function loadCache() {
-    try {
-      return JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
-    } catch {
-      return null;
+      return defaults;
     }
   }
 
   let prefs = loadPrefs();
-  let book = loadCache() || {
+  let book = {
     sections: [],
     proposals: [],
     notes: [],
@@ -66,6 +52,14 @@
     quizzes: []
   };
   let chapterCache = {};
+  let aiViewCache = new Map();
+  let csrfToken = null;
+  let authRequired = false;
+  let activeTtsBlobUrl = null;
+  let searchTimer = null;
+  let searchHitsFlat = [];
+  let searchActiveIndex = -1;
+  let syncQueue = null;
   let languages = DEFAULT_LANGUAGES;
   let voices = [
     { id: "ritu_hi_edtech", label: "Ritu — Hindi Tutor", lang: "hi-IN" },
@@ -102,110 +96,16 @@
   }
 
   function saveCache() {
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(book)); } catch {}
+    db.saveBook(book).catch(() => {});
   }
 
   function el(id) {
     return document.getElementById(id);
   }
 
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  function slugify(text) {
-    return String(text || "").toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-") || "section";
-  }
-
-  function renderInlineMarkdown(text) {
-    let html = escapeHtml(text);
-    html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-    html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    return html;
-  }
-
-  function parseTableCells(line) {
-    return line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
-  }
-
-  function renderMarkdownWithToc(md) {
-    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
-    const out = [];
-    const toc = [];
-    let inList = null;
-    let inCode = false;
-    let codeBuf = [];
-
-    function closeList() {
-      if (inList) { out.push(`</${inList}>`); inList = null; }
-    }
-
-    for (let i = 0; i < lines.length; i += 1) {
-      const rawLine = lines[i];
-      if (rawLine.trim().startsWith("```")) {
-        closeList();
-        if (inCode) {
-          out.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
-          codeBuf = [];
-          inCode = false;
-        } else {
-          inCode = true;
-        }
-        continue;
-      }
-      if (inCode) { codeBuf.push(rawLine); continue; }
-      const line = rawLine.trim();
-      if (!line) { closeList(); continue; }
-      if (line.startsWith("|") && i + 1 < lines.length && /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(lines[i + 1].trim())) {
-        closeList();
-        const headers = parseTableCells(line);
-        const bodyRows = [];
-        i += 2;
-        while (i < lines.length && lines[i].trim().startsWith("|")) {
-          bodyRows.push(parseTableCells(lines[i].trim()));
-          i += 1;
-        }
-        i -= 1;
-        out.push(`<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead><tbody>${bodyRows.map((row) => `<tr>${row.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
-        continue;
-      }
-      if (/^---+$/.test(line)) { closeList(); out.push("<hr />"); continue; }
-      const headingMatch = line.match(/^(#{1,3})\s+(.*)$/);
-      if (headingMatch) {
-        closeList();
-        const level = headingMatch[1].length;
-        const text = headingMatch[2].trim();
-        const id = `h-${slugify(text)}-${toc.length}`;
-        if (level >= 2) toc.push({ id, text, level });
-        out.push(`<h${level} id="${id}">${renderInlineMarkdown(text)}</h${level}>`);
-        continue;
-      }
-      if (line.startsWith("> ")) { closeList(); out.push(`<blockquote>${renderInlineMarkdown(line.slice(2))}</blockquote>`); continue; }
-      const ulMatch = line.match(/^[-*]\s+(.*)$/);
-      if (ulMatch) {
-        if (inList !== "ul") { closeList(); out.push("<ul>"); inList = "ul"; }
-        out.push(`<li>${renderInlineMarkdown(ulMatch[1])}</li>`);
-        continue;
-      }
-      const olMatch = line.match(/^\d+[.)]\s+(.*)$/);
-      if (olMatch) {
-        if (inList !== "ol") { closeList(); out.push("<ol>"); inList = "ol"; }
-        out.push(`<li>${renderInlineMarkdown(olMatch[1])}</li>`);
-        continue;
-      }
-      closeList();
-      out.push(`<p>${renderInlineMarkdown(line)}</p>`);
-    }
-    if (inCode) out.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
-    closeList();
-    return { html: out.join("\n"), toc };
-  }
+  const escapeHtml = md.escapeHtml;
+  const renderMarkdownWithToc = md.renderMarkdownWithToc;
+  const highlightText = md.highlightText;
 
   function showToast(message, kind = "") {
     const node = el("toast");
@@ -277,44 +177,122 @@
     populateVoices();
   }
 
-  function populateVoices() {
+  function populateVoices(autoSwitch = false) {
     const select = el("voice-select");
     if (!select) return;
     const langMatch = prefs.language === "hinglish" ? "en-IN" : prefs.language;
+    const matching = voices.filter((v) => v.lang === langMatch);
     const ordered = [...voices].sort((a, b) => (a.lang === langMatch ? -1 : b.lang === langMatch ? 1 : 0));
     select.innerHTML = ordered.map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`).join("");
-    if (ordered.some((v) => v.id === prefs.speaker)) {
+    const currentMatches = matching.some((v) => v.id === prefs.speaker);
+    if ((!autoSwitch || currentMatches) && ordered.some((v) => v.id === prefs.speaker)) {
       select.value = prefs.speaker;
+    } else if (matching[0]) {
+      prefs.speaker = matching[0].id;
+      select.value = matching[0].id;
+      savePrefs();
     } else if (ordered[0]) {
       prefs.speaker = ordered[0].id;
       select.value = ordered[0].id;
+      savePrefs();
     }
   }
 
-  function translationKey(chapterId) {
-    return `${chapterId}::${prefs.language}::${prefs.translateStyle || "code-mixed"}`;
+  function translationKey(ch) {
+    if (!ch) return "";
+    return `tr::${ch.id}::${ch.base_sha256 || ""}::${prefs.language}::${prefs.translateStyle || "code-mixed"}`;
   }
 
-  function getCachedTranslation(chapterId) {
-    return prefs.translations?.[translationKey(chapterId)] || null;
+  function explanationKey(ch) {
+    if (!ch) return "";
+    return `exp::${ch.id}::${ch.base_sha256 || ""}::${prefs.language}`;
+  }
+
+  function getCachedTranslation(ch) {
+    const k = translationKey(ch);
+    return k ? aiViewCache.get(k) || null : null;
+  }
+
+  function getCachedExplanation(ch) {
+    const k = explanationKey(ch);
+    return k ? aiViewCache.get(k) || null : null;
+  }
+
+  async function hydrateAiCacheForChapter(ch) {
+    if (!ch) return;
+    const trKey = translationKey(ch);
+    const expKey = explanationKey(ch);
+    const [tr, exp] = await Promise.all([
+      db.getAiCache(trKey),
+      db.getAiCache(expKey)
+    ]);
+    if (tr) aiViewCache.set(trKey, tr);
+    if (exp) aiViewCache.set(expKey, exp);
+  }
+
+  function httpError(message, status) {
+    const err = new Error(message);
+    err.status = status;
+    return err;
+  }
+
+  function showAuthOverlay(visible) {
+    el("auth-overlay").hidden = !visible;
+    if (visible) el("auth-pass-input")?.focus();
+  }
+
+  function authHeaders(extra = {}) {
+    const headers = { ...extra };
+    if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+    return headers;
   }
 
   async function apiGet(path) {
-    const res = await fetch(path, { cache: "no-store" });
+    const res = await fetch(path, { cache: "no-store", credentials: "same-origin" });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status}).`);
+    if (res.status === 401) {
+      authRequired = true;
+      showAuthOverlay(true);
+      throw httpError(data.error || "Authentication required.", 401);
+    }
+    if (!res.ok) throw httpError(data.error || `Request failed (${res.status}).`, res.status);
     return data;
   }
 
-  async function apiPost(path, payload) {
+  async function apiPost(path, payload, opts = {}) {
+    const headers = authHeaders({ "Content-Type": "application/json" });
+    if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
     const res = await fetch(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: opts.method || "POST",
+      credentials: "same-origin",
+      headers,
       body: JSON.stringify(payload)
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status}).`);
+    if (res.status === 401 && path !== "/api/auth/login") {
+      authRequired = true;
+      showAuthOverlay(true);
+      throw httpError(data.error || "Authentication required.", 401);
+    }
+    if (!res.ok) throw httpError(data.error || `Request failed (${res.status}).`, res.status);
     return data;
+  }
+
+  async function checkAuthSession() {
+    try {
+      const me = await fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" }).then((r) => r.json());
+      authRequired = Boolean(me.auth_required);
+      csrfToken = me.csrf_token || null;
+      el("logout-btn").hidden = !authRequired || !me.authenticated;
+      if (authRequired && !me.authenticated) {
+        showAuthOverlay(true);
+        return false;
+      }
+      showAuthOverlay(false);
+      return true;
+    } catch {
+      return true;
+    }
   }
 
   async function checkHealth() {
@@ -335,7 +313,10 @@
         voices = data.voices;
         populateVoices();
       }
-      el("model-name").textContent = data.model || "sarvam-105b";
+      el("model-name").textContent = prefs.model || data.model || "sarvam-105b";
+      if (window.RecallExtensions && Array.isArray(data.token_factory_models)) {
+        window.RecallExtensions.populateModels(el, prefs, data.token_factory_models);
+      }
       if (Array.isArray(data.products)) el("products-count").textContent = `${data.products.length} APIs`;
       if (typeof data.mcp_tools === "number") el("mcp-count").textContent = `${data.mcp_tools} MCP`;
       if (data.api_key_configured) {
@@ -356,10 +337,14 @@
     try {
       const full = await apiGet(`/api/chapters/read?id=${encodeURIComponent(chapterId)}`);
       chapterCache[chapterId] = full;
-      try { localStorage.setItem(`recall_ch_${chapterId}`, JSON.stringify(full)); } catch {}
+      await db.saveChapter(full);
+      await hydrateAiCacheForChapter(full);
     } catch {
-      const cached = localStorage.getItem(`recall_ch_${chapterId}`);
-      if (cached) chapterCache[chapterId] = JSON.parse(cached);
+      const cached = await db.getChapter(chapterId);
+      if (cached) {
+        chapterCache[chapterId] = cached;
+        await hydrateAiCacheForChapter(cached);
+      }
     }
   }
 
@@ -374,8 +359,10 @@
         await loadChapter(meta.id);
       }
       renderAll();
+      if (syncQueue) syncQueue.flush();
       if (!silent) showToast("Synced with disk store & MCP queue.", "success");
-    } catch {
+    } catch (err) {
+      if (err?.status === 401) return;
       if (!silent) showToast("Could not reach server; showing cached data.", "error");
       renderAll();
     }
@@ -497,7 +484,7 @@
             <button class="btn btn-primary" id="empty-upload-btn" type="button">Upload PDF</button>
             <button class="btn btn-secondary" id="empty-new-btn" type="button">+ New Chapter</button>
           </div>
-          <p class="muted small" style="margin-top:8px">Connect any MCP client to <code>mcp_server.py</code> (18 tools for reading, proposal-only edits, PDF import, and Sarvam AI):</p>
+          <p class="muted small" style="margin-top:8px">Connect any MCP client to <code>mcp_server.py</code> (23 tools for reading, proposal-only edits, PDF import, and Sarvam AI):</p>
           <pre><code>{
   "mcpServers": {
     "recall": {
@@ -520,13 +507,14 @@
     const langBadge = el("detected-lang-badge");
     if (ch.detectedLanguage) { langBadge.hidden = false; langBadge.textContent = `Detected: ${ch.detectedLanguage}`; }
     else { langBadge.hidden = true; }
+    if (el("prism-triage-badge")) el("prism-triage-badge").hidden = true;
 
     el("bilingual-bar").hidden = false;
     document.querySelectorAll("[data-reader-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.readerMode === (prefs.readerMode || "original"));
     });
     const article = document.querySelector(".chapter-article");
-    const cachedTr = getCachedTranslation(ch.id);
+    const cachedTr = getCachedTranslation(ch);
     const mode = prefs.readerMode || "original";
     article?.classList.toggle("wide-split", mode === "split");
 
@@ -550,6 +538,17 @@
       if (el("inline-translate-btn")) el("inline-translate-btn").onclick = () => runTranslateForView(ch);
     }
 
+    el("chapter-body").querySelectorAll("[data-copy-code]").forEach((btn) => {
+      btn.onclick = async () => {
+        const codeText = btn.closest(".code-block")?.querySelector("code")?.textContent || "";
+        try {
+          await navigator.clipboard.writeText(codeText);
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+        } catch {}
+      };
+    });
+
     const tocEl = el("chapter-toc");
     if (toc.length >= 2) {
       tocEl.hidden = false;
@@ -571,7 +570,7 @@
       el("pending-pr-banner").hidden = true;
     }
 
-    const cachedExplain = prefs.explanations[`${ch.id}::${prefs.language}`];
+    const cachedExplain = getCachedExplanation(ch);
     const explainOut = el("explain-output");
     if (cachedExplain) {
       explainOut.hidden = false;
@@ -633,8 +632,10 @@
         el("submit-quiz-btn").onclick = async () => {
           quizSubmitted = true;
           const finalScore = quiz.questions.reduce((acc, q, idx) => acc + (quizAnswers[idx] === q.answer_index ? 1 : 0), 0);
-          try { await apiPost("/api/quizzes/score", { id: quiz.id, score: finalScore, total: quiz.questions.length }); await syncBook(); }
-          catch { quiz.lastScore = `${finalScore}/${quiz.questions.length}`; saveCache(); renderQuizzes(); }
+          quiz.lastScore = `${finalScore}/${quiz.questions.length}`;
+          saveCache();
+          renderQuizzes();
+          await queueMutation("Save quiz score", "/api/quizzes/score", { id: quiz.id, score: finalScore, total: quiz.questions.length });
         };
       }
     } else {
@@ -650,8 +651,11 @@
       div.innerHTML = `<div class="saved-item-row"><strong class="chapter-item-title">${escapeHtml(q.title)}</strong>${q.lastScore ? `<span class="badge badge-approved">${escapeHtml(q.lastScore)}</span>` : ""}</div><div class="saved-item-row"><span class="muted tiny">${q.questions.length} Qs · ${escapeHtml(formatTime(q.createdAt))}</span><div style="display:flex;gap:6px"><button class="btn btn-secondary btn-sm" data-open type="button">Practice</button><button class="btn btn-ghost btn-sm danger-text" data-del type="button">×</button></div></div>`;
       div.querySelector("[data-open]").onclick = () => { activeQuizId = q.id; quizAnswers = {}; quizSubmitted = false; renderQuizzes(); };
       div.querySelector("[data-del]").onclick = async () => {
-        try { await apiPost("/api/quizzes/delete", { id: q.id }); if (activeQuizId === q.id) activeQuizId = null; await syncBook(); }
-        catch (err) { showToast(err.message, "error"); }
+        book.quizzes = (book.quizzes || []).filter((item) => item.id !== q.id);
+        if (activeQuizId === q.id) activeQuizId = null;
+        saveCache();
+        renderQuizzes();
+        await queueMutation(`Delete quiz "${q.title}"`, "/api/quizzes/delete", { id: q.id });
       };
       savedList.appendChild(div);
     }
@@ -673,8 +677,18 @@
       const card = document.createElement("div");
       card.className = `saved-item ${note.pinned ? "note-pinned" : ""}`;
       card.innerHTML = `<div class="saved-item-row"><span class="badge ${tagCls}">${escapeHtml(tag)}</span><div style="display:flex;gap:8px"><button class="link-btn" data-pin type="button">${note.pinned ? "Unpin" : "Pin"}</button><button class="link-btn danger-text" data-del type="button">Delete</button></div></div><div>${escapeHtml(note.text)}</div><div class="muted tiny">${escapeHtml(note.chapterTitle || "General")} · ${escapeHtml(formatTime(note.createdAt))}</div>`;
-      card.querySelector("[data-pin]").onclick = async () => { try { await apiPost("/api/notes/pin", { id: note.id }); await syncBook(); } catch (err) { showToast(err.message, "error"); } };
-      card.querySelector("[data-del]").onclick = async () => { try { await apiPost("/api/notes/delete", { id: note.id }); await syncBook(); } catch (err) { showToast(err.message, "error"); } };
+      card.querySelector("[data-pin]").onclick = async () => {
+        note.pinned = !note.pinned;
+        saveCache();
+        renderNotes();
+        await queueMutation("Toggle note pin", "/api/notes/pin", { id: note.id });
+      };
+      card.querySelector("[data-del]").onclick = async () => {
+        book.notes = (book.notes || []).filter((item) => item.id !== note.id);
+        saveCache();
+        renderNotes();
+        await queueMutation("Delete note", "/api/notes/delete", { id: note.id });
+      };
       list.appendChild(card);
     }
   }
@@ -719,7 +733,8 @@
     try {
       const res = await fetch("/api/pdf/parse", {
         method: "POST",
-        headers: { "Content-Type": "application/pdf", "X-Filename": encodeURIComponent(file.name), "X-Pages-Per-Chapter": "3" },
+        credentials: "same-origin",
+        headers: authHeaders({ "Content-Type": "application/pdf", "X-Filename": encodeURIComponent(file.name), "X-Pages-Per-Chapter": "3" }),
         body: await file.arrayBuffer()
       });
       const data = await res.json().catch(() => ({}));
@@ -743,7 +758,8 @@
     try {
       const res = await fetch("/api/ai/stt", {
         method: "POST",
-        headers: { "Content-Type": blob.type || "audio/webm", "X-Filename": encodeURIComponent(filename), "X-Language": encodeURIComponent(prefs.language), "X-Mode": "transcribe" },
+        credentials: "same-origin",
+        headers: authHeaders({ "Content-Type": blob.type || "audio/webm", "X-Filename": encodeURIComponent(filename), "X-Language": encodeURIComponent(prefs.language), "X-Mode": "transcribe" }),
         body: await blob.arrayBuffer()
       });
       const data = await res.json().catch(() => ({}));
@@ -775,10 +791,220 @@
     }
   }
 
+  async function queueMutation(label, path, payload) {
+    if (!syncQueue) {
+      return apiPost(path, payload);
+    }
+    if (!navigator.onLine) {
+      await syncQueue.enqueue({ label, path, payload });
+      showToast(`Queued offline: ${label}`, "");
+      return null;
+    }
+    try {
+      const res = await apiPost(path, payload);
+      await syncBook(true);
+      return res;
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 409 || (err?.status >= 400 && err?.status < 500 && err?.status !== 429)) {
+        showToast(err.message, "error");
+        throw err;
+      }
+      await syncQueue.enqueue({ label, path, payload });
+      showToast(`Will retry: ${label}`, "");
+      return null;
+    }
+  }
+
+  function renderSyncQueue() {
+    if (!syncQueue) return;
+    const info = syncQueue.summary();
+    const pill = el("sync-queue-pill");
+    const label = el("sync-queue-label");
+    const panel = el("sync-queue-panel");
+    if (info.total === 0) {
+      pill.hidden = true;
+      panel.hidden = true;
+      return;
+    }
+    pill.hidden = false;
+    const hasProblem = info.failed > 0 || info.conflicts > 0;
+    pill.classList.toggle("has-error", hasProblem);
+    const parts = [];
+    if (info.pending) parts.push(`${info.pending} pending`);
+    if (info.conflicts) parts.push(`${info.conflicts} conflict`);
+    if (info.failed) parts.push(`${info.failed} failed`);
+    label.textContent = `Sync queue: ${parts.join(" · ")}`;
+    panel.innerHTML = info.items.map((item) => `
+      <div class="sync-queue-item">
+        <div class="saved-item-row">
+          <strong>${escapeHtml(item.label)}</strong>
+          <span class="badge ${item.status === "pending" || item.status === "syncing" ? "badge-amber" : "badge-rejected"}">${escapeHtml(item.status)}</span>
+        </div>
+        ${item.lastError ? `<div class="muted tiny">${escapeHtml(item.lastError)}</div>` : ""}
+        <div style="display:flex;gap:8px;margin-top:2px">
+          <button class="link-btn" data-retry="${escapeHtml(item.id)}" type="button">Retry</button>
+          <button class="link-btn danger-text" data-discard="${escapeHtml(item.id)}" type="button">Discard</button>
+        </div>
+      </div>
+    `).join("");
+    panel.querySelectorAll("[data-retry]").forEach((btn) => { btn.onclick = () => syncQueue.retryItem(btn.dataset.retry); });
+    panel.querySelectorAll("[data-discard]").forEach((btn) => { btn.onclick = () => syncQueue.discardItem(btn.dataset.discard); });
+  }
+
+  function hideSearchResults() {
+    el("search-results").hidden = true;
+    searchActiveIndex = -1;
+    searchHitsFlat = [];
+  }
+
+  async function runFullTextSearch(raw) {
+    const q = String(raw || "").trim();
+    const box = el("search-results");
+    if (!q) {
+      hideSearchResults();
+      return;
+    }
+    let data;
+    try {
+      if (navigator.onLine) {
+        data = await apiGet(`/api/search?q=${encodeURIComponent(q)}&limit=6`);
+      } else {
+        data = await db.searchOffline(q, book, 6);
+      }
+    } catch {
+      data = await db.searchOffline(q, book, 6);
+    }
+
+    const groups = [
+      { key: "chapters", label: "Chapters", items: data.chapters || [] },
+      { key: "notes", label: "Notes", items: data.notes || [] },
+      { key: "quizzes", label: "Quizzes", items: data.quizzes || [] },
+      { key: "proposals", label: "Pull Requests", items: data.proposals || [] }
+    ].filter((g) => g.items.length > 0);
+
+    if (!groups.length) {
+      box.innerHTML = `<div class="muted small" style="padding:6px">No matches for "${escapeHtml(q)}" (${escapeHtml(data.engine || "search")}).</div>`;
+      box.hidden = false;
+      searchHitsFlat = [];
+      return;
+    }
+
+    searchHitsFlat = [];
+    let html = `<div class="muted tiny" style="padding:2px 6px">Engine: ${escapeHtml(data.engine || "fts5")}</div>`;
+    for (const g of groups) {
+      html += `<div class="search-group-label">${escapeHtml(g.label)}</div>`;
+      for (const item of g.items) {
+        const idx = searchHitsFlat.length;
+        searchHitsFlat.push({ type: g.key, item });
+        const title = g.key === "notes" ? `[${item.tag || "Note"}] ${item.chapterTitle || "General"}` : (item.title || item.summary || "Result");
+        const snippetHtml = item.snippet ? highlightText(item.snippet, item.highlights) : escapeHtml(item.text || item.sectionTitle || item.status || "");
+        html += `<button type="button" class="search-hit" data-hit-idx="${idx}"><span class="search-hit-title">${escapeHtml(title)}</span>${snippetHtml ? `<span class="search-hit-snippet">${snippetHtml}</span>` : ""}</button>`;
+      }
+    }
+    box.innerHTML = html;
+    box.hidden = false;
+    searchActiveIndex = -1;
+    box.querySelectorAll("[data-hit-idx]").forEach((btn) => {
+      btn.onclick = () => openSearchHit(searchHitsFlat[Number(btn.dataset.hitIdx)]);
+    });
+  }
+
+  async function openSearchHit(entry) {
+    if (!entry) return;
+    hideSearchResults();
+    if (entry.type === "chapters") {
+      prefs.activeChapterId = entry.item.id;
+      savePrefs();
+      await loadChapter(entry.item.id);
+      setView("reader");
+      renderAll();
+    } else if (entry.type === "notes") {
+      noteFilter = "all";
+      document.querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b.dataset.filter === "all"));
+      switchTab("notes");
+      renderNotes();
+    } else if (entry.type === "quizzes") {
+      activeQuizId = entry.item.id;
+      quizAnswers = {};
+      quizSubmitted = false;
+      switchTab("quiz");
+      renderQuizzes();
+    } else if (entry.type === "proposals") {
+      activePrId = entry.item.id;
+      setView("pr");
+      await renderPrView();
+    }
+    el("sidebar").classList.remove("open");
+  }
+
   function wireEvents() {
     el("menu-toggle").onclick = () => el("sidebar").classList.toggle("open");
-    el("sync-store-btn").onclick = () => syncBook(false);
-    el("search-input").oninput = (e) => { searchQuery = e.target.value; renderSidebar(); renderNotes(); };
+    el("sync-store-btn").onclick = () => { if (syncQueue) syncQueue.flush(true); syncBook(false); };
+    el("sync-queue-pill").onclick = () => { el("sync-queue-panel").hidden = !el("sync-queue-panel").hidden; };
+    el("logout-btn").onclick = async () => {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      csrfToken = null;
+      showAuthOverlay(true);
+    };
+    el("auth-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const errBox = el("auth-error");
+      errBox.hidden = true;
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: el("auth-user-input").value.trim(), password: el("auth-pass-input").value })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errBox.textContent = data.error || "Sign in failed.";
+          errBox.hidden = false;
+          return;
+        }
+        csrfToken = data.csrf_token || null;
+        el("auth-pass-input").value = "";
+        el("logout-btn").hidden = !authRequired;
+        showAuthOverlay(false);
+        await checkHealth();
+        await syncBook(true);
+        if (syncQueue) syncQueue.flush(true);
+      } catch {
+        errBox.textContent = "Could not reach server.";
+        errBox.hidden = false;
+      }
+    };
+
+    el("search-input").oninput = (e) => {
+      searchQuery = e.target.value;
+      renderSidebar();
+      renderNotes();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => runFullTextSearch(searchQuery), 180);
+    };
+    el("search-input").onkeydown = (e) => {
+      if (e.key === "Escape") { hideSearchResults(); return; }
+      const box = el("search-results");
+      if (box.hidden || !searchHitsFlat.length) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        searchActiveIndex = (searchActiveIndex + 1) % searchHitsFlat.length;
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        searchActiveIndex = (searchActiveIndex - 1 + searchHitsFlat.length) % searchHitsFlat.length;
+      } else if (e.key === "Enter" && searchActiveIndex >= 0) {
+        e.preventDefault();
+        openSearchHit(searchHitsFlat[searchActiveIndex]);
+        return;
+      } else {
+        return;
+      }
+      box.querySelectorAll(".search-hit").forEach((node, idx) => node.classList.toggle("active", idx === searchActiveIndex));
+    };
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".search-wrap")) hideSearchResults();
+    });
     window.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); el("search-input").focus(); } });
     window.addEventListener("focus", () => syncBook(true));
 
@@ -794,13 +1020,14 @@
       try {
         const res = await fetch("/api/ai/doc-ai/parse", {
           method: "POST",
-          headers: {
+          credentials: "same-origin",
+          headers: authHeaders({
             "Content-Type": "application/pdf",
             "X-Filename": encodeURIComponent(file.name),
             "X-Language": encodeURIComponent(prefs.language),
             "X-Doc-Type": encodeURIComponent(el("doc-ai-type-select").value),
             "X-Mode": "review"
-          },
+          }),
           body: await file.arrayBuffer()
         });
         const data = await res.json().catch(() => ({}));
@@ -842,14 +1069,28 @@
     };
 
     el("save-edit-btn").onclick = async () => {
-      const ch = activeChapterMeta();
+      const ch = activeChapterFull();
       if (!ch) return;
+      const payload = {
+        id: ch.id,
+        title: el("edit-title-input").value.trim() || "Untitled Chapter",
+        content: el("edit-content-input").value,
+        base_sha256: ch.base_sha256 || undefined
+      };
       try {
-        const updated = await apiPost("/api/chapters/update", { id: ch.id, title: el("edit-title-input").value.trim() || "Untitled Chapter", content: el("edit-content-input").value });
-        chapterCache[ch.id] = updated;
-        await syncBook();
+        const updated = await queueMutation(`Update "${payload.title}"`, "/api/chapters/update", payload);
+        if (updated) {
+          chapterCache[ch.id] = updated;
+          await db.saveChapter(updated);
+          await hydrateAiCacheForChapter(updated);
+          showToast("Saved chapter to disk.", "success");
+        } else {
+          const localCopy = { ...ch, title: payload.title, content: payload.content };
+          chapterCache[ch.id] = localCopy;
+          await db.saveChapter(localCopy);
+        }
         setView("reader");
-        showToast("Saved chapter to disk.", "success");
+        renderReader();
       } catch (err) { showToast(err.message, "error"); }
     };
 
@@ -915,19 +1156,29 @@
       catch (err) { showToast(err.message, "error"); }
     };
 
-    el("language-select").onchange = (e) => {
+    el("language-select").onchange = async (e) => {
       prefs.language = e.target.value;
       savePrefs();
-      populateVoices();
+      populateVoices(true);
+      await hydrateAiCacheForChapter(activeChapterFull());
       renderReader();
     };
-    el("translate-style-select").onchange = (e) => {
+    el("translate-style-select").onchange = async (e) => {
       prefs.translateStyle = e.target.value;
       savePrefs();
+      await hydrateAiCacheForChapter(activeChapterFull());
       renderReader();
     };
-    el("voice-select").onchange = (e) => { prefs.speaker = e.target.value; savePrefs(); };
-    el("pace-select").onchange = (e) => { prefs.pace = e.target.value; savePrefs(); };
+    el("voice-select").onchange = (e) => {
+      prefs.speaker = e.target.value;
+      savePrefs();
+      if (ttsActive && ttsChunks.length) playTtsChunk(ttsChunkIndex);
+    };
+    el("pace-select").onchange = (e) => {
+      prefs.pace = e.target.value;
+      savePrefs();
+      if (ttsActive && ttsChunks.length) playTtsChunk(ttsChunkIndex);
+    };
     document.querySelectorAll("[data-reader-mode]").forEach((btn) => {
       btn.onclick = () => {
         prefs.readerMode = btn.dataset.readerMode;
@@ -948,18 +1199,23 @@
           style: prefs.translateStyle || "code-mixed",
           create_pr: false
         });
-        prefs.translations = prefs.translations || {};
-        prefs.translations[translationKey(ch.id)] = {
+        const key = translationKey(ch);
+        const entry = {
+          key,
+          kind: "translation",
           text: data.proposed_content,
           languageLabel: data.language_label,
           styleLabel: data.style_label,
           model: data.model,
+          cached: Boolean(data.cached),
           createdAt: new Date().toISOString()
         };
+        aiViewCache.set(key, entry);
+        await db.saveAiCache(entry);
         if (prefs.readerMode === "original") prefs.readerMode = "split";
         savePrefs();
         renderReader();
-        showToast(`Translated to ${data.language_label} (${data.style_label}) & cached offline.`, "success");
+        showToast(`${data.cached ? "Loaded cached" : "Translated to"} ${data.language_label} (${data.style_label}).`, "success");
         return data.proposed_content;
       } catch (err) {
         showToast(err.message, "error");
@@ -971,6 +1227,30 @@
 
     el("translate-view-btn").onclick = () => runTranslateForView(activeChapterFull());
 
+    function textDigest(str) {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i += 1) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 0).toString(36);
+    }
+
+    async function tryPlayAudio(audio, baseLabel) {
+      try {
+        audio.load();
+        await audio.play();
+        el("audio-label").textContent = baseLabel;
+      } catch (err) {
+        el("audio-label").textContent = `${baseLabel} · Ready — click Play`;
+        if (err?.name === "NotAllowedError") {
+          showToast("Audio is ready — click the Play button in the audio bar.", "");
+        } else {
+          showToast(`Audio playback failed: ${err?.message || "check browser audio"}`, "error");
+        }
+      }
+    }
+
     async function playTtsChunk(index) {
       if (!ttsChunks.length || index < 0 || index >= ttsChunks.length) return;
       ttsChunkIndex = index;
@@ -979,19 +1259,38 @@
       el("tts-chunk-status").textContent = `${ttsChunkIndex + 1} / ${ttsChunks.length}`;
       el("tts-prev-btn").disabled = ttsChunkIndex === 0;
       el("tts-next-btn").disabled = ttsChunkIndex >= ttsChunks.length - 1;
+      const chunkText = ttsChunks[ttsChunkIndex];
+      const paceVal = Number(prefs.pace || 1.0);
+      const localKey = `tts::${ttsLanguage}::${prefs.speaker}::${paceVal}::${prefs.dictId || ""}::${chunkText.length}::${textDigest(chunkText)}`;
       el("audio-label").textContent = `Synthesizing chunk ${ttsChunkIndex + 1}/${ttsChunks.length}...`;
       try {
+        const audio = el("tts-audio");
+        audio.pause();
+        if (activeTtsBlobUrl) {
+          URL.revokeObjectURL(activeTtsBlobUrl);
+          activeTtsBlobUrl = null;
+        }
+        const localHit = await db.getAiCache(localKey);
+        if (localHit?.blob) {
+          if (!ttsActive) return;
+          activeTtsBlobUrl = URL.createObjectURL(localHit.blob);
+          audio.src = activeTtsBlobUrl;
+          await tryPlayAudio(audio, `Bulbul TTS (offline) · ${localHit.speaker} · ${localHit.pace}x`);
+          return;
+        }
         const data = await apiPost("/api/ai/tts", {
-          text: ttsChunks[ttsChunkIndex],
+          text: chunkText,
           language: ttsLanguage,
           speaker: prefs.speaker,
-          pace: Number(prefs.pace || 1.0)
+          pace: paceVal,
+          dict_id: prefs.dictId || ""
         });
         if (!ttsActive) return;
-        const audio = el("tts-audio");
-        audio.src = `data:${data.mime_type};base64,${data.audio_base64}`;
-        el("audio-label").textContent = `Bulbul TTS · ${data.speaker} · ${data.pace}x`;
-        await audio.play().catch(() => {});
+        const blob = db.base64ToBlob(data.audio_base64, data.mime_type || "audio/wav");
+        await db.saveAiCache({ key: localKey, kind: "tts", blob, speaker: data.speaker, pace: data.pace, createdAt: new Date().toISOString() });
+        activeTtsBlobUrl = URL.createObjectURL(blob);
+        audio.src = activeTtsBlobUrl;
+        await tryPlayAudio(audio, `Bulbul TTS${data.cached ? " (cached)" : ""} · ${data.speaker} · ${data.pace}x`);
       } catch (err) {
         ttsActive = false;
         showToast(err.message, "error");
@@ -1029,8 +1328,8 @@
       const btn = el("tts-btn"); btn.disabled = true; btn.textContent = "Preparing...";
       try {
         let textToRead = ch.content;
-        const cachedTr = getCachedTranslation(ch.id);
-        const cachedExp = prefs.explanations[`${ch.id}::${prefs.language}`];
+        const cachedTr = getCachedTranslation(ch);
+        const cachedExp = getCachedExplanation(ch);
         if (prefs.language !== "en-IN") {
           if (cachedTr) {
             textToRead = cachedTr.text;
@@ -1058,7 +1357,7 @@
       const ch = activeChapterFull(); if (!ch) return;
       const btn = el("generate-quiz-btn"); btn.disabled = true; btn.textContent = "Generating...";
       try {
-        const saved = await apiPost("/api/ai/quiz", { chapter_id: ch.id, num_questions: Number(el("quiz-count").value), language: prefs.language });
+        const saved = await apiPost("/api/ai/quiz", { chapter_id: ch.id, num_questions: Number(el("quiz-count").value), language: prefs.language, model: prefs.model });
         activeQuizId = saved.id; quizAnswers = {}; quizSubmitted = false;
         await syncBook(); switchTab("quiz");
         showToast("Quiz saved to quizzes/quizzes.json for offline practice.", "success");
@@ -1070,7 +1369,7 @@
       const ch = activeChapterFull(); if (!ch) return;
       const btn = el("propose-edit-btn"); btn.disabled = true; btn.textContent = "Drafting PR...";
       try {
-        const pr = await apiPost("/api/ai/propose-edit", { chapter_id: ch.id, instruction: el("pr-instruction-input").value.trim() });
+        const pr = await apiPost("/api/ai/propose-edit", { chapter_id: ch.id, instruction: el("pr-instruction-input").value.trim(), model: prefs.model });
         activePrId = pr.id;
         await syncBook(); setView("pr"); await renderPrView();
         showToast("PR saved to reviews/proposals/. Chapter untouched until approved.", "success");
@@ -1099,10 +1398,13 @@
       const ch = activeChapterFull(); if (!ch) return;
       const btn = el("explain-btn"); btn.disabled = true; btn.textContent = "Explaining...";
       try {
-        const data = await apiPost("/api/ai/explain", { chapter_id: ch.id, language: prefs.language, focus: el("explain-focus-input").value.trim() });
-        prefs.explanations[`${ch.id}::${prefs.language}`] = { text: data.explanation, languageLabel: data.language_label, createdAt: new Date().toISOString() };
-        savePrefs(); renderReader();
-        showToast(`Explanation saved in ${data.language_label}.`, "success");
+        const data = await apiPost("/api/ai/explain", { chapter_id: ch.id, language: prefs.language, focus: el("explain-focus-input").value.trim(), model: prefs.model });
+        const key = explanationKey(ch);
+        const entry = { key, kind: "explanation", text: data.explanation, languageLabel: data.language_label, cached: Boolean(data.cached), createdAt: new Date().toISOString() };
+        aiViewCache.set(key, entry);
+        await db.saveAiCache(entry);
+        renderReader();
+        showToast(`Explanation ${data.cached ? "loaded from cache" : "saved"} in ${data.language_label}.`, "success");
       } catch (err) { showToast(err.message, "error"); }
       finally { btn.disabled = false; btn.textContent = "Explain Chapter"; }
     };
@@ -1143,12 +1445,13 @@
           try {
             const res = await fetch("/api/ai/stt", {
               method: "POST",
-              headers: {
+              credentials: "same-origin",
+              headers: authHeaders({
                 "Content-Type": blob.type || "audio/webm",
                 "X-Filename": encodeURIComponent("recall_answer.webm"),
                 "X-Language": encodeURIComponent(prefs.language),
                 "X-Mode": "transcribe"
-              },
+              }),
               body: await blob.arrayBuffer()
             });
             const data = await res.json().catch(() => ({}));
@@ -1179,7 +1482,8 @@
           chapter_id: ch.id,
           question: el("recall-question-input").value.trim(),
           answer,
-          language: prefs.language
+          language: prefs.language,
+          model: prefs.model
         });
         const out = el("recall-grade-output");
         out.hidden = false;
@@ -1219,11 +1523,12 @@
     el("add-note-btn").onclick = async () => {
       const ch = activeChapterMeta();
       const text = el("note-input").value.trim(); if (!text) return;
-      try {
-        await apiPost("/api/notes", { text, tag: el("note-tag-select").value, chapter_id: ch?.id || "", chapter_title: ch?.title || "General" });
-        el("note-input").value = "";
-        await syncBook();
-      } catch (err) { showToast(err.message, "error"); }
+      const payload = { text, tag: el("note-tag-select").value, chapter_id: ch?.id || "", chapter_title: ch?.title || "General" };
+      el("note-input").value = "";
+      book.notes = [...(book.notes || []), { id: `local-${Date.now()}`, chapterId: payload.chapter_id, chapterTitle: payload.chapter_title, tag: payload.tag, pinned: false, text, createdAt: new Date().toISOString() }];
+      saveCache();
+      renderNotes();
+      try { await queueMutation("Add note", "/api/notes", payload); } catch {}
     };
 
     el("export-notes-btn").onclick = () => {
@@ -1246,7 +1551,10 @@
     });
 
     el("timer-sound-toggle").onchange = async (e) => {
-      try { await apiPost("/api/pomodoro/settings", { settings: { soundEnabled: e.target.checked } }); await syncBook(); } catch {}
+      book.pomodoro = book.pomodoro || { settings: {}, sessions: [] };
+      book.pomodoro.settings.soundEnabled = e.target.checked;
+      saveCache();
+      try { await queueMutation("Update timer sound", "/api/pomodoro/settings", { settings: { soundEnabled: e.target.checked } }); } catch {}
     };
 
     document.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -1261,8 +1569,9 @@
           clearInterval(timerInterval); timerInterval = null; playChime();
           if (timerMode === "focus") {
             const ch = activeChapterMeta();
-            try { await apiPost("/api/pomodoro/log", { chapter_id: ch?.id || "", chapter_title: ch?.title || "Study Session", minutes: 25 }); await syncBook(); } catch {}
-            showToast("Focus session logged to notes/POMODORO_LOG.md!", "success");
+            const payload = { chapter_id: ch?.id || "", chapter_title: ch?.title || "Study Session", minutes: 25 };
+            try { await queueMutation("Log Pomodoro session", "/api/pomodoro/log", payload); } catch {}
+            showToast("Focus session logged (syncs when online).", "success");
           } else { showToast("Break finished.", "success"); }
           timerRemaining = TIMER_PRESETS[timerMode];
         }
@@ -1273,8 +1582,23 @@
 
     el("timer-reset-btn").onclick = () => { clearInterval(timerInterval); timerInterval = null; timerRemaining = TIMER_PRESETS[timerMode]; renderTimer(); };
 
-    window.addEventListener("online", () => { checkHealth(); syncBook(true); });
+    window.addEventListener("online", () => { checkHealth(); if (syncQueue) syncQueue.flush(); syncBook(true); });
     window.addEventListener("offline", checkHealth);
+
+    if (window.RecallExtensions) {
+      window.RecallExtensions.init({
+        el,
+        prefs,
+        savePrefs,
+        apiGet,
+        apiPost,
+        authHeaders,
+        activeChapterFull,
+        getActivePrId: () => activePrId,
+        showToast,
+        escapeHtml
+      });
+    }
   }
 
   function registerServiceWorker() {
@@ -1283,10 +1607,39 @@
     }
   }
 
-  populateLanguages();
-  wireEvents();
-  renderAll();
-  checkHealth();
-  syncBook(true);
-  registerServiceWorker();
+  async function boot() {
+    populateLanguages();
+    wireEvents();
+    await db.migrateFromLocalStorage();
+    const cachedBook = await db.getBook();
+    if (cachedBook && typeof cachedBook === "object") {
+      book = cachedBook;
+      const meta = activeChapterMeta();
+      if (meta) {
+        const cachedCh = await db.getChapter(meta.id);
+        if (cachedCh) {
+          chapterCache[meta.id] = cachedCh;
+          await hydrateAiCacheForChapter(cachedCh);
+        }
+      }
+    }
+    syncQueue = syncLib.createSyncQueue({
+      db,
+      sendRequest: (path, payload, opts) => apiPost(path, payload, opts),
+      onChange: renderSyncQueue,
+      onAuthRequired: () => showAuthOverlay(true),
+      onSynced: () => syncBook(true)
+    });
+    await syncQueue.load();
+    renderAll();
+    registerServiceWorker();
+    const authed = await checkAuthSession();
+    if (authed) {
+      await checkHealth();
+      await syncBook(true);
+      await syncQueue.flush();
+    }
+  }
+
+  boot();
 })();

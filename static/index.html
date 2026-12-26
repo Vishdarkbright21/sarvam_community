@@ -24,7 +24,15 @@
         <span id="connection-label">Checking...</span>
       </div>
 
-      <input id="search-input" class="input search-input" type="search" placeholder="Search chapters & notes (Ctrl+K)" aria-label="Search chapters and notes" />
+      <div class="search-wrap">
+        <input id="search-input" class="input search-input" type="search" placeholder="Search chapters, notes, quizzes (Ctrl+K)" aria-label="Search chapters, notes, and quizzes" autocomplete="off" />
+        <div id="search-results" class="search-results" hidden role="listbox" aria-label="Search results"></div>
+      </div>
+
+      <button class="sync-queue-pill" id="sync-queue-pill" type="button" hidden>
+        <span id="sync-queue-label">0 pending</span>
+      </button>
+      <div id="sync-queue-panel" class="sync-queue-panel" hidden></div>
 
       <div class="sidebar-actions">
         <button class="btn btn-primary btn-block" id="upload-pdf-btn" type="button">Upload PDF (Local)</button>
@@ -57,8 +65,11 @@
       <div class="pr-list" id="pr-list"></div>
 
       <div class="sidebar-footer">
-        <div class="model-tag"><code id="model-name">sarvam-105b</code> · <span id="products-count">6 APIs</span> · <span id="mcp-count">23 MCP</span></div>
-        <button class="link-btn" id="theme-toggle" type="button">Theme: Light</button>
+        <div class="model-tag"><code id="model-name">sarvam-105b</code> · <span id="products-count">12 APIs</span> · <span id="mcp-count">29 MCP</span></div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="link-btn" id="logout-btn" type="button" hidden>Logout</button>
+          <button class="link-btn" id="theme-toggle" type="button">Theme: Light</button>
+        </div>
       </div>
     </aside>
 
@@ -113,7 +124,11 @@
         <article class="chapter-article">
           <div class="chapter-meta-row">
             <div class="chapter-meta" id="chapter-meta"></div>
-            <span class="badge badge-offline" id="detected-lang-badge" hidden></span>
+            <div class="meta-badges">
+              <span class="badge badge-offline" id="detected-lang-badge" hidden></span>
+              <span class="badge badge-prism" id="prism-triage-badge" hidden></span>
+              <button class="btn btn-ghost btn-sm" id="prism-triage-btn" type="button" title="Instant difficulty &amp; study-mode triage via Sarvam Prism">Prism Triage</button>
+            </div>
           </div>
           <h1 class="chapter-heading" id="chapter-heading"></h1>
           <div class="bilingual-bar" id="bilingual-bar" hidden>
@@ -187,9 +202,11 @@
 
           <div class="pr-card-actions" id="pr-card-actions">
             <button class="btn btn-approve" id="approve-pr-btn" type="button">Approve &amp; Merge</button>
+            <button class="btn btn-secondary" id="prism-pr-btn" type="button">Prism Check</button>
             <button class="btn btn-secondary" id="edit-draft-btn" type="button">Edit Draft</button>
             <button class="btn btn-reject" id="reject-pr-btn" type="button">Reject Proposal</button>
           </div>
+          <div id="prism-pr-output" class="explain-output" hidden></div>
 
           <div class="pr-card-actions" id="pr-revert-actions" hidden>
             <button class="btn btn-secondary" id="revert-pr-btn" type="button">Revert Merge</button>
@@ -199,14 +216,26 @@
     </main>
 
     <aside class="study-panel">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="ai" role="tab" type="button">AI Tools</button>
+      <div class="tabs tabs-5" role="tablist">
+        <button class="tab active" data-tab="ai" role="tab" type="button">AI</button>
+        <button class="tab" data-tab="voice" role="tab" type="button">Voice</button>
         <button class="tab" data-tab="quiz" role="tab" type="button">Quiz</button>
         <button class="tab" data-tab="notes" role="tab" type="button">Notes</button>
         <button class="tab" data-tab="timer" role="tab" type="button">Timer</button>
       </div>
 
       <div class="tab-pane active" id="tab-ai">
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Model (Token Factory)</h3>
+            <button class="link-btn" id="refresh-models-btn" type="button" title="Discover live Token Factory models">Refresh</button>
+          </div>
+          <select id="model-select" class="select" aria-label="Chat model">
+            <option value="sarvam-105b">Sarvam 105B (Default)</option>
+          </select>
+          <p class="muted tiny">Routes chat, quizzes, explanations &amp; PR edits through Sarvam 105B or Token Factory <code>completions_v2</code>.</p>
+        </div>
+
         <div class="panel-card">
           <div class="panel-card-head">
             <h3>Propose AI Edit (PR)</h3>
@@ -249,6 +278,49 @@
           <textarea id="translit-input" class="textarea" rows="2" placeholder="Paste phrase to switch between Roman and native script..."></textarea>
           <button class="btn btn-secondary btn-block" id="translit-btn" type="button">Transliterate to Selected Language</button>
           <div id="translit-output" class="explain-output" hidden></div>
+        </div>
+
+        <details class="panel-card studio-details">
+          <summary class="panel-card-head studio-summary">
+            <h3>TTS Pronunciation Glossary</h3>
+            <span class="badge badge-online">Bulbul Dict</span>
+          </summary>
+          <div class="studio-body">
+            <div class="studio-sub" style="border-top:none;padding-top:0">
+              <div class="inline-controls">
+                <strong class="small">Active Glossary</strong>
+                <button class="btn btn-ghost btn-sm" id="studio-load-dicts-btn" type="button">Refresh</button>
+              </div>
+              <select id="studio-dict-select" class="select select-sm" aria-label="Active pronunciation dictionary">
+                <option value="">None (default Bulbul pronunciation)</option>
+              </select>
+              <textarea id="studio-dict-input" class="textarea" rows="2" placeholder="One per line: SQL=sequel&#10;API=A P I"></textarea>
+              <button class="btn btn-secondary btn-sm btn-block" id="studio-create-dict-btn" type="button">Save Glossary Dictionary</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="tab-pane" id="tab-voice">
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <h3>Voice Tutor Agent</h3>
+            <span class="badge badge-online">105B + STT + TTS</span>
+          </div>
+          <p class="muted tiny">Have a grounded spoken conversation about the active chapter in your chosen language.</p>
+          <div class="inline-controls">
+            <label class="muted tiny"><input type="checkbox" id="tutor-speak-toggle" checked /> Auto-speak reply (Bulbul)</label>
+            <button class="link-btn" id="tutor-clear-btn" type="button">Clear</button>
+          </div>
+          <div id="tutor-thread" class="tutor-thread">
+            <div class="muted tiny">Ask a question or click Speak Question to begin.</div>
+          </div>
+          <audio id="tutor-audio" controls hidden style="width:100%"></audio>
+          <textarea id="tutor-input" class="textarea" rows="2" placeholder="Ask your Voice Tutor about this chapter..."></textarea>
+          <div class="voice-row">
+            <button class="btn btn-secondary btn-sm" id="tutor-mic-btn" type="button">Speak Question</button>
+            <button class="btn btn-primary btn-sm" id="tutor-send-btn" type="button">Send Turn</button>
+          </div>
         </div>
       </div>
 
@@ -308,12 +380,15 @@
               <option value="Goal">Goal</option>
               <option value="Mistake">Mistake</option>
             </select>
+            <button class="btn btn-ghost btn-sm" id="prism-tag-btn" type="button" title="Classify note tag with Sarvam Prism">Auto-tag (Prism)</button>
             <button class="btn btn-secondary btn-sm" id="export-notes-btn" type="button">Export .md</button>
           </div>
           <textarea id="note-input" class="textarea" rows="3" placeholder="Jot down a takeaway, goal, or mistake..."></textarea>
+          <div id="prism-note-hint" class="muted tiny" hidden></div>
           <div class="voice-row">
-            <button class="btn btn-secondary btn-sm" id="record-voice-btn" type="button" title="Requires internet (Sarvam Saaras STT)">Voice Note (STT)</button>
-            <button class="btn btn-ghost btn-sm" id="upload-audio-btn" type="button" title="Transcribe audio file">Upload Audio</button>
+            <button class="btn btn-secondary btn-sm" id="dictate-note-btn" type="button" title="Clean dictation with active chapter vocabulary (Sarvam Dictate)">Dictate (Clean)</button>
+            <button class="btn btn-secondary btn-sm" id="record-voice-btn" type="button" title="Requires internet (Sarvam Saaras STT)">Voice (STT)</button>
+            <button class="btn btn-ghost btn-sm" id="upload-audio-btn" type="button" title="Transcribe audio file">Audio</button>
             <input id="audio-input" type="file" accept="audio/*" hidden />
           </div>
           <button class="btn btn-primary btn-block" id="add-note-btn" type="button">Save Note</button>
@@ -360,6 +435,28 @@
     </aside>
   </div>
 
+  <div id="auth-overlay" class="auth-overlay" hidden>
+    <form id="auth-form" class="auth-card">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div>
+          <div class="brand-name">Sign in to Recall</div>
+          <div class="brand-sub">Authentication is enabled for this deployment</div>
+        </div>
+      </div>
+      <label class="muted small" for="auth-user-input">Username</label>
+      <input id="auth-user-input" class="input" type="text" autocomplete="username" value="admin" required />
+      <label class="muted small" for="auth-pass-input">Password</label>
+      <input id="auth-pass-input" class="input" type="password" autocomplete="current-password" required />
+      <div id="auth-error" class="auth-error" hidden></div>
+      <button class="btn btn-primary btn-block" id="auth-submit-btn" type="submit">Sign In</button>
+    </form>
+  </div>
+
+  <script src="/markdown.js"></script>
+  <script src="/db.js"></script>
+  <script src="/sync.js"></script>
+  <script src="/extensions.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

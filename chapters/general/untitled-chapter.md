@@ -1,3 +1,0 @@
-## Notes
-
-Write your notes here...

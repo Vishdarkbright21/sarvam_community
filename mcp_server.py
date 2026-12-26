@@ -8,11 +8,19 @@ import recall_store as store
 from document_ai_service import parse_pdf_with_doc_ai
 from pdf_service import extract_chapters_from_pdf
 from sarvam_review import ask_sarvam
+from sarvam_extensions import (
+    dictate_study_note,
+    list_pronunciation_dicts,
+    prism_classify_note,
+    prism_triage_chapter,
+    voice_tutor_turn,
+)
 from sarvam_service import (
     explain_chapter,
     generate_quiz,
     grade_spoken_answer,
     identify_text_language,
+    list_token_factory_models,
     synthesize_speech,
     transcribe_audio,
     translate_chapter,
@@ -314,6 +322,67 @@ TOOLS: List[Dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "sarvam_list_models",
+        "description": "List available Sarvam Token Factory v2 models (live discovery with curated fallback).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"refresh": {"type": "boolean", "default": False}},
+        },
+    },
+    {
+        "name": "sarvam_prism_triage",
+        "description": "Instant System-1 chapter triage via Sarvam Prism: difficulty score, recommended study mode, and prerequisite probability.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"chapter_id": {"type": "string"}},
+            "required": ["chapter_id"],
+        },
+    },
+    {
+        "name": "sarvam_prism_classify_note",
+        "description": "Classify a study note into Note, Goal, or Mistake with calibrated probabilities using Sarvam Prism.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "sarvam_dictate_note",
+        "description": "Transcribe a dictated study voice note via Sarvam Dictate (removes fillers & self-corrections, applies chapter vocabulary).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "audio_path": {"type": "string"},
+                "language": {"type": "string", "default": "unknown"},
+                "preset": {"type": "string", "enum": ["none", "light", "clean"], "default": "clean"},
+                "chapter_id": {"type": "string", "default": ""},
+                "save_as_note": {"type": "boolean", "default": False},
+            },
+            "required": ["audio_path"],
+        },
+    },
+    {
+        "name": "sarvam_voice_tutor_turn",
+        "description": "Run one grounded conversational turn of Recall's Voice Tutor Agent (Sarvam 105B Conversations / Token Factory + optional Bulbul TTS).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "chapter_id": {"type": "string"},
+                "user_text": {"type": "string"},
+                "language": {"type": "string", "default": "en-IN"},
+                "model": {"type": "string", "default": ""},
+                "synthesize": {"type": "boolean", "default": False},
+            },
+            "required": ["chapter_id", "user_text"],
+        },
+    },
+    {
+        "name": "sarvam_studio_list_pronunciations",
+        "description": "List pronunciation dictionaries saved in Sarvam for Bulbul TTS.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 PROMPTS: List[Dict[str, Any]] = [
@@ -574,6 +643,46 @@ def _call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 error_text=str(args.get("error_text", "")),
             )
             return _json_text_result({"review": review_text, "files": [Path(p).name for p in safe_files]})
+        if name == "sarvam_list_models":
+            return _json_text_result(list_token_factory_models(refresh=bool(args.get("refresh", False))))
+        if name == "sarvam_prism_triage":
+            ch = store.read_chapter(str(args["chapter_id"]))
+            return _json_text_result(prism_triage_chapter(ch["title"], ch["content"]))
+        if name == "sarvam_prism_classify_note":
+            return _json_text_result(prism_classify_note(str(args["text"])))
+        if name == "sarvam_dictate_note":
+            audio_path = Path(str(args["audio_path"])).expanduser().resolve()
+            if not audio_path.is_file():
+                raise store.NotFoundError(f"Audio file not found: {audio_path}")
+            cid = str(args.get("chapter_id", "")).strip()
+            ch = store.read_chapter(cid) if cid else None
+            result = dictate_study_note(
+                audio_bytes=audio_path.read_bytes(),
+                filename=audio_path.name,
+                language=str(args.get("language", "unknown")),
+                style_preset=str(args.get("preset", "clean")),
+                chapter_content=ch["content"] if ch else "",
+                chapter_title=ch["title"] if ch else "",
+            )
+            saved_note = None
+            if bool(args.get("save_as_note", False)):
+                saved_note = store.add_note(result["text"], tag="Note", chapter_id=cid, chapter_title=ch["title"] if ch else "General")
+            return _json_text_result({**result, "saved_note": saved_note})
+        if name == "sarvam_voice_tutor_turn":
+            ch = store.read_chapter(str(args["chapter_id"]))
+            turn = voice_tutor_turn(
+                chapter_title=ch["title"],
+                chapter_content=ch["content"],
+                user_text=str(args["user_text"]),
+                language=str(args.get("language", "en-IN")),
+                model=str(args.get("model", "") or "") or None,
+                synthesize=bool(args.get("synthesize", False)),
+            )
+            if "audio_base64" in turn:
+                turn["audio_base64_length"] = len(turn.pop("audio_base64"))
+            return _json_text_result(turn)
+        if name == "sarvam_studio_list_pronunciations":
+            return _json_text_result(list_pronunciation_dicts())
         return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
     except Exception as exc:
         return {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True}
